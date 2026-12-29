@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --tack-bg: #151821;
+    --tack-panel: #1c202c;
+    --tack-panel-2: #242938;
+    --tack-border: #30374b;
+    --tack-text: #eef1f7;
+    --tack-muted: #9aa3b8;
+    --tack-accent: #3b82f6;
+    --tack-accent-hover: #2563eb;
+    --tack-danger: #ef4444;
+    --tack-success: #22c55e;
+  }
+
+  .theme-light {
+    --tack-bg: #f4f6fa;
+    --tack-panel: #ffffff;
+    --tack-panel-2: #eef1f6;
+    --tack-border: #d5dce6;
+    --tack-text: #161b26;
+    --tack-muted: #5c667a;
+    --tack-accent: #2563eb;
+    --tack-accent-hover: #1d4ed8;
+    --tack-danger: #dc2626;
+    --tack-success: #16a34a;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent !important;
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+}
+
+.checkerboard {
+  background-color: #202430;
+  background-image:
+    linear-gradient(45deg, #2b3040 25%, transparent 25%),
+    linear-gradient(-45deg, #2b3040 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2b3040 75%),
+    linear-gradient(-45deg, transparent 75%, #2b3040 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+}
+
+.theme-light .checkerboard {
+  background-color: #e8ecf2;
+  background-image:
+    linear-gradient(45deg, #d7dde8 25%, transparent 25%),
+    linear-gradient(-45deg, #d7dde8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d7dde8 75%),
+    linear-gradient(-45deg, transparent 75%, #d7dde8 75%);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}

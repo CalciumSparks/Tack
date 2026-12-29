@@ -1,0 +1,18 @@
+[package]
+name = "tack-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+image.workspace = true
+tiny-skia.workspace = true
+ab_glyph.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+base64.workspace = true
+directories.workspace = true

@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-bin/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Platform binaries & installers
+*.exe
+*.dll
+*.msi
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+
+# Environment secrets
+.env
+.env.*
