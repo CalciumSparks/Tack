@@ -72,13 +72,13 @@ jobs:
             Cross-platform FastStone Capture alternative built with **Rust Core + Tauri 2 + React 19**.
 
             ### Highlights / 主要特性
-            - **Floating Capture Bar**: Frameless draggable panel, edge docking, system tray, dark/light themes, live **Auto / 简体中文 / English** i18n
-            - **Full Capture Modes**: Active Window, Window/Object (child control detection), Region (8× pixel loupe, 8-handle resize, nudge, quick actions), Freehand & Polygon, Full Screen, **Scrolling Window Stitcher**, Fixed Region, Repeat Last, OCR Region
-            - **Multi-Tab Image Editor**: 14 vector annotation tools, Crop, **Cut-Out Strip** (5 seam styles), Drop Shadow / Torn Edge / Fade / Reflection / Border / Caption / Watermark, Color Adjustments & Filters, Combine Images, Pure-Rust **Multi-Page PDF 1.4**, and 9 export formats with live size estimate
-            - **Pin to Screen**: Always-on-top sticky screenshots with zoom, opacity, border toggle, and click-through
-            - **Screen Recorder & Video Editor**: Built-in zero-dependency pure-Rust GIF recorder + optional FFmpeg support for MP4/WebM/MKV, trim/speed/watermark/frame extraction
-            - **6 Desktop Utilities**: Magnifier, Color Picker, Ruler & **0°–180° Protractor**, Crosshair, Focus Band/Spotlight, Screen Draw
-            - **Native OCR**: Windows WinRT `Windows.Media.Ocr` (with Tesseract fallback) & macOS/Linux Tesseract CLI
+            - **17 Vector Annotation Tools & Full Transform Editing**: 8-handle anchor resizing, rotation handle (+ Shift 15° snap), opacity (10%–100%), drop shadow, hollow/filled toggle, solid/dashed/dotted strokes, live re-editing & 1:1 Rust rasterizer parity
+            - **Rich Arrows, Line Caps & Cubic Bézier Curves**: Tapered shafts (tail-thin/head-wide & tail-wide/head-thin), double-headed arrows, 8 end-cap styles (`|—|`, `●—●`, `○—○`, `◆—◆`, filled/open/triangle/none), dedicated Cubic Curve tool (`U`) with dual control handles
+            - **Polyline & Polygon / Star Tools**: Multi-vertex Polyline (`Y`) & Polygon (`D`) with snap-to-close, drag-to-draw presets (Triangle, Diamond, Pentagon, Hexagon, 3–12 sides, 5-point Star), and draggable per-vertex handles
+            - **Rich Text Fonts & Styles**: 18 system fonts (Chinese & English) with native bold/italic variants + CJK fallback, underline, strikethrough, left/center/right alignment, text outline/halo, and WYSIWYG inline editing
+            - **Conflict-Free Global Hotkeys**: Windows 11 conflict-free `Alt+Shift+...` defaults (15 shortcuts incl. Color Picker, Magnifier, Ruler, Toggle Panel), interactive key recorder & presets in Settings, live shortcut hints in Panel & Tray
+            - **Stability & HiDPI Fixes**: CJK rendering, light/dark theme & tray i18n sync, DWM fade-out capture settle delay, text blur guard, ruler double-click & HiDPI fixes, FFmpeg windowless execution
+            - **Full Capture & Utility Suite**: Floating bar & tray, 9 capture modes (incl. Scrolling Stitcher), Pin to Screen, pure-Rust GIF + FFmpeg MP4/WebM/MKV recorder & video editor, 6 desktop tools (Magnifier, Color Picker, Ruler/Protractor, Crosshair, Focus, Screen Draw), Multi-Page PDF 1.4, and native OCR
 
             ### Downloads / 安装包
             - **Windows**: `.msi` / `-setup.exe` (NSIS)

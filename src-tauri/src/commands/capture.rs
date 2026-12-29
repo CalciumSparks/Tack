@@ -1,5 +1,8 @@
 use crate::state::{AppState, OverlayMetadata, OverlaySnapshot, PinState};
-use crate::windows::{close_overlay_window, ensure_editor_window, open_overlay_window, open_pin_window};
+use crate::windows::{
+    close_overlay_window, compute_pin_base_size, ensure_editor_window, open_overlay_window,
+    open_pin_window,
+};
 use image::RgbaImage;
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -34,8 +37,10 @@ fn hide_main_panel_if_needed(app: &AppHandle, state: &AppState) -> bool {
     let should_hide = state.settings.lock().unwrap().hide_panel_during_capture;
     if should_hide {
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.hide();
-            return true;
+            if w.is_visible().unwrap_or(false) {
+                let _ = w.hide();
+                return true;
+            }
         }
     }
     false
@@ -47,6 +52,16 @@ fn restore_main_panel(app: &AppHandle, was_hidden: bool) {
             let _ = w.show();
         }
     }
+}
+
+fn restore_overlay_panel(app: &AppHandle, state: &AppState) {
+    let was_hidden = {
+        let mut flag = state.overlay_hid_panel.lock().unwrap();
+        let v = *flag;
+        *flag = false;
+        v
+    };
+    restore_main_panel(app, was_hidden);
 }
 
 fn apply_post_capture_pipeline(img: RgbaImage, state: &AppState) -> RgbaImage {
@@ -93,7 +108,10 @@ pub fn finalize_captured_image(
     let (default_target, auto_copy, save_dir, save_fmt, jpg_q, tpl, counter, ocr_lang) = {
         let mut s = state.settings.lock().unwrap();
         let c = s.filename_counter;
-        if matches!(action_override.unwrap_or(s.default_output), OutputTarget::FileAutoSave) {
+        if matches!(
+            action_override.unwrap_or(s.default_output),
+            OutputTarget::File | OutputTarget::FileAutoSave
+        ) {
             s.filename_counter = s.filename_counter.saturating_add(1);
             let _ = save_settings(&s);
         }
@@ -147,6 +165,11 @@ pub fn finalize_captured_image(
             let _ = app.emit("tack://toast", format!("Saved: {}", path_str));
         }
         OutputTarget::Pin => {
+            let sf = app
+                .get_webview_window("main")
+                .and_then(|win| win.scale_factor().ok())
+                .unwrap_or(1.0);
+            let (base_w, base_h) = compute_pin_base_size(w, h, sf);
             let pin_id = Uuid::new_v4().to_string();
             state.pins.lock().unwrap().insert(
                 pin_id.clone(),
@@ -156,6 +179,8 @@ pub fn finalize_captured_image(
                     title: title.clone(),
                     width: w,
                     height: h,
+                    base_width: base_w,
+                    base_height: base_h,
                     opacity: 1.0,
                     scale: 1.0,
                     click_through: false,
@@ -163,7 +188,7 @@ pub fn finalize_captured_image(
                     border: true,
                 },
             );
-            let _ = open_pin_window(app, &pin_id, w, h, &title);
+            let _ = open_pin_window(app, &pin_id, base_w, base_h, &title);
         }
         OutputTarget::Ocr => {
             let res = state
@@ -172,6 +197,7 @@ pub fn finalize_captured_image(
                 .map_err(|e| e.to_string())?;
             let _ = state.platform.clipboard_write_text(&res.full_text);
             ocr_text = Some(res.full_text.clone());
+            *state.pending_ocr_result.lock().unwrap() = Some(res.clone());
             let _ = ensure_editor_window(app);
             let _ = app.emit("tack://ocr-result", res);
             let _ = app.emit("tack://tab-activated", capture_id.clone());
@@ -196,7 +222,7 @@ pub fn emit_tabs_updated(app: &AppHandle, state: &AppState, active_id: Option<&s
     }
 }
 
-pub fn start_overlay_for_purpose(
+pub async fn start_overlay_for_purpose(
     app: &AppHandle,
     state: &AppState,
     mode: CaptureMode,
@@ -205,6 +231,7 @@ pub fn start_overlay_for_purpose(
     fixed_size_override: Option<(u32, u32)>,
 ) -> Result<(), String> {
     let was_hidden = hide_main_panel_if_needed(app, state);
+    *state.overlay_hid_panel.lock().unwrap() = was_hidden;
     let (include_cursor, delay_secs, fixed_size) = {
         let s = state.settings.lock().unwrap();
         (
@@ -215,26 +242,29 @@ pub fn start_overlay_for_purpose(
     };
     if delay_secs > 0 && purpose == "capture" {
         let _ = app.emit("tack://toast", format!("Capturing in {}s...", delay_secs));
-        std::thread::sleep(Duration::from_secs(delay_secs as u64));
+        tokio::time::sleep(Duration::from_secs(delay_secs as u64)).await;
     } else if was_hidden {
-        std::thread::sleep(Duration::from_millis(90));
+        tokio::time::sleep(Duration::from_millis(260)).await;
     }
 
-    let monitors = state.platform.list_monitors().map_err(|e| e.to_string())?;
-    let vrect = state
-        .platform
-        .virtual_screen_rect()
-        .map_err(|e| e.to_string())?;
-    let img = state
-        .platform
-        .capture_rect(vrect, include_cursor)
-        .map_err(|e| e.to_string())?;
-    let png_bytes = encode_image(&img, ImageFormat::Png, 100).map_err(|e| e.to_string())?;
-    let windows = if mode == CaptureMode::WindowObject {
-        state.platform.list_windows(true).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let platform = state.platform.clone();
+    let need_windows = mode == CaptureMode::WindowObject;
+    let (monitors, vrect, img, png_bytes, windows) = tokio::task::spawn_blocking(move || {
+        let monitors = platform.list_monitors().map_err(|e| e.to_string())?;
+        let vrect = platform.virtual_screen_rect().map_err(|e| e.to_string())?;
+        let img = platform
+            .capture_rect(vrect, include_cursor)
+            .map_err(|e| e.to_string())?;
+        let png_bytes = encode_image(&img, ImageFormat::Png, 100).map_err(|e| e.to_string())?;
+        let windows = if need_windows {
+            platform.list_windows(true).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Ok::<_, String>((monitors, vrect, img, png_bytes, windows))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     *state.overlay_snapshot.lock().unwrap() = Some(OverlaySnapshot {
         metadata: OverlayMetadata {
@@ -251,9 +281,6 @@ pub fn start_overlay_for_purpose(
     });
 
     open_overlay_window(app, vrect).map_err(|e| e.to_string())?;
-    if !was_hidden {
-        let _ = ();
-    }
     Ok(())
 }
 
@@ -274,7 +301,7 @@ pub async fn trigger_capture(
             if delay_secs > 0 {
                 tokio::time::sleep(Duration::from_secs(delay_secs as u64)).await;
             } else if hidden {
-                tokio::time::sleep(Duration::from_millis(90)).await;
+                tokio::time::sleep(Duration::from_millis(260)).await;
             }
             let platform = state.platform.clone();
             let img = tokio::task::spawn_blocking(move || {
@@ -297,7 +324,7 @@ pub async fn trigger_capture(
             if delay_secs > 0 {
                 tokio::time::sleep(Duration::from_secs(delay_secs as u64)).await;
             } else if hidden {
-                tokio::time::sleep(Duration::from_millis(90)).await;
+                tokio::time::sleep(Duration::from_millis(260)).await;
             }
             let platform = state.platform.clone();
             let (img, win) = tokio::task::spawn_blocking(move || {
@@ -324,7 +351,7 @@ pub async fn trigger_capture(
             };
             let hidden = hide_main_panel_if_needed(&app, &state);
             if hidden {
-                tokio::time::sleep(Duration::from_millis(90)).await;
+                tokio::time::sleep(Duration::from_millis(260)).await;
             }
             let include_cursor = state.settings.lock().unwrap().include_cursor;
             let platform = state.platform.clone();
@@ -347,15 +374,17 @@ pub async fn trigger_capture(
                 "ocr",
                 Some(OutputTarget::Ocr),
                 None,
-            )?;
+            )
+            .await?;
             Ok(None)
         }
         CaptureMode::Scrolling => {
-            start_overlay_for_purpose(&app, &state, CaptureMode::Region, "scroll", None, None)?;
+            start_overlay_for_purpose(&app, &state, CaptureMode::Region, "scroll", None, None)
+                .await?;
             Ok(None)
         }
         other => {
-            start_overlay_for_purpose(&app, &state, other, "capture", None, fixed_size)?;
+            start_overlay_for_purpose(&app, &state, other, "capture", None, fixed_size).await?;
             Ok(None)
         }
     }
@@ -366,7 +395,7 @@ pub async fn start_recorder_region_pick(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    start_overlay_for_purpose(&app, &state, CaptureMode::Region, "record", None, None)
+    start_overlay_for_purpose(&app, &state, CaptureMode::Region, "record", None, None).await
 }
 
 #[tauri::command]
@@ -398,12 +427,13 @@ pub async fn complete_region_capture(
     state: State<'_, AppState>,
     rect: Rect,
     action_override: Option<OutputTarget>,
+    start_scroll: Option<bool>,
 ) -> Result<Option<CaptureResultInfo>, String> {
     let snap = state.overlay_snapshot.lock().unwrap().take();
     close_overlay_window(&app);
-    restore_main_panel(&app, true);
 
     let Some(snapshot) = snap else {
+        restore_overlay_panel(&app, &state);
         return Err("No active overlay snapshot".to_string());
     };
     let screen_rect = Rect::new(
@@ -414,21 +444,22 @@ pub async fn complete_region_capture(
     );
     *state.last_capture_rect.lock().unwrap() = Some(screen_rect);
 
-    match snapshot.metadata.purpose.as_str() {
-        "record" => {
-            let _ = app.emit("tack://recorder-region", screen_rect);
-            return Ok(None);
-        }
-        "scroll" => {
-            let app_clone = app.clone();
-            let rect_copy = screen_rect;
-            tokio::task::spawn_blocking(move || {
-                let st = app_clone.state::<AppState>();
-                let _ = run_scrolling_capture_internal(&app_clone, &st, rect_copy, Orientation::Vertical);
-            });
-            return Ok(None);
-        }
-        _ => {}
+    if snapshot.metadata.purpose == "scroll" || start_scroll == Some(true) {
+        let app_clone = app.clone();
+        let rect_copy = screen_rect;
+        tokio::task::spawn_blocking(move || {
+            let st = app_clone.state::<AppState>();
+            let _ = run_scrolling_capture_internal(&app_clone, &st, rect_copy, Orientation::Vertical);
+            restore_overlay_panel(&app_clone, &st);
+        });
+        return Ok(None);
+    }
+
+    restore_overlay_panel(&app, &state);
+
+    if snapshot.metadata.purpose == "record" {
+        let _ = app.emit("tack://recorder-region", screen_rect);
+        return Ok(None);
     }
 
     let cropped = crop(&snapshot.image, rect).map_err(|e| e.to_string())?;
@@ -452,7 +483,7 @@ pub async fn complete_window_capture(
 ) -> Result<CaptureResultInfo, String> {
     let snap = state.overlay_snapshot.lock().unwrap().take();
     close_overlay_window(&app);
-    restore_main_panel(&app, true);
+    restore_overlay_panel(&app, &state);
 
     let Some(snapshot) = snap else {
         return Err("No active overlay snapshot".to_string());
@@ -488,7 +519,7 @@ pub async fn complete_freehand_capture(
 ) -> Result<CaptureResultInfo, String> {
     let snap = state.overlay_snapshot.lock().unwrap().take();
     close_overlay_window(&app);
-    restore_main_panel(&app, true);
+    restore_overlay_panel(&app, &state);
 
     let Some(snapshot) = snap else {
         return Err("No active overlay snapshot".to_string());
@@ -507,7 +538,7 @@ pub async fn complete_freehand_capture(
 pub async fn cancel_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     *state.overlay_snapshot.lock().unwrap() = None;
     close_overlay_window(&app);
-    restore_main_panel(&app, true);
+    restore_overlay_panel(&app, &state);
     Ok(())
 }
 

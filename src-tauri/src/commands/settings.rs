@@ -3,7 +3,25 @@ use crate::state::{AppState, HotkeyStatus};
 use crate::update_tray_menu;
 use tack_core::config::{save_settings as persist_settings, AppSettings};
 use tack_core::template::resolve_filename_template;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
+
+fn sync_tray_from_lang(app: &AppHandle, lang: &str) {
+    if lang == "zh-CN" || lang == "zh" {
+        update_tray_menu(app, true);
+    } else if lang == "en-US" || lang == "en" {
+        update_tray_menu(app, false);
+    } else {
+        let is_zh = std::env::var("LANG")
+            .map(|v| v.to_lowercase().starts_with("zh"))
+            .unwrap_or(false);
+        update_tray_menu(app, is_zh);
+    }
+}
+
+#[tauri::command]
+pub async fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
 
 #[tauri::command]
 pub async fn sync_tray_locale(app: AppHandle, is_zh: bool) -> Result<(), String> {
@@ -25,6 +43,7 @@ pub async fn save_settings(
     persist_settings(&settings).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = settings.clone();
     register_configured_hotkeys(&app, &state);
+    sync_tray_from_lang(&app, &settings.language);
     let _ = app.emit("tack://settings-updated", &settings);
     Ok(())
 }
@@ -35,6 +54,7 @@ pub async fn reset_settings(app: AppHandle, state: State<'_, AppState>) -> Resul
     persist_settings(&def).map_err(|e| e.to_string())?;
     *state.settings.lock().unwrap() = def.clone();
     register_configured_hotkeys(&app, &state);
+    sync_tray_from_lang(&app, &def.language);
     let _ = app.emit("tack://settings-updated", &def);
     Ok(def)
 }
@@ -72,18 +92,20 @@ pub async fn toggle_panel_dock(
             }
         }
         let vrect = state.platform.virtual_screen_rect().unwrap_or_default();
+        let sf = win.scale_factor().unwrap_or(1.0);
+        let phys_w = (24.0 * sf).round() as i32;
         if e == "right" {
-            let _ = win.set_size(PhysicalSize::new(22, 160));
+            let _ = win.set_size(LogicalSize::new(24.0, 160.0));
             let _ = win.set_position(PhysicalPosition::new(
-                vrect.right() - 22,
+                vrect.right() - phys_w,
                 vrect.y + 160,
             ));
         } else {
-            let _ = win.set_size(PhysicalSize::new(22, 160));
+            let _ = win.set_size(LogicalSize::new(24.0, 160.0));
             let _ = win.set_position(PhysicalPosition::new(vrect.x, vrect.y + 160));
         }
     } else {
-        let _ = win.set_size(PhysicalSize::new(528, 48));
+        let _ = win.set_size(LogicalSize::new(596.0, 48.0));
         if let Some((x, y)) = *state.saved_panel_pos.lock().unwrap() {
             let _ = win.set_position(PhysicalPosition::new(x, y));
         }

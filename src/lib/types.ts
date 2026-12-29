@@ -68,11 +68,30 @@ export type Orientation = "horizontal" | "vertical";
 
 export type DashStyle = "solid" | "dashed" | "dotted";
 export type ArrowHeadStyle = "filled" | "open" | "tapered";
+export type LineCapShape =
+  | "none"
+  | "arrow_filled"
+  | "arrow_open"
+  | "arrow_triangle"
+  | "bar"
+  | "dot"
+  | "circle"
+  | "diamond";
+export type ArrowShaftStyle = "uniform" | "taper_wide_head" | "taper_wide_tail";
+export type TextAlign = "left" | "center" | "right";
 export type BadgeShape = "circle" | "square";
 export type SpotlightShape = "rect" | "ellipse";
 
 export type AnnotationKind =
-  | { type: "line"; x1: number; y1: number; x2: number; y2: number }
+  | {
+      type: "line";
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      start_cap?: LineCapShape;
+      end_cap?: LineCapShape;
+    }
   | {
       type: "arrow";
       x1: number;
@@ -83,11 +102,37 @@ export type AnnotationKind =
       cy: number | null;
       double_headed: boolean;
       head_style: ArrowHeadStyle;
+      shaft_style?: ArrowShaftStyle;
+      start_cap?: LineCapShape | null;
+      end_cap?: LineCapShape | null;
+    }
+  | {
+      type: "curve";
+      x1: number;
+      y1: number;
+      cx1: number;
+      cy1: number;
+      cx2: number;
+      cy2: number;
+      x2: number;
+      y2: number;
+      start_cap?: LineCapShape;
+      end_cap?: LineCapShape;
     }
   | { type: "rect"; x: number; y: number; w: number; h: number; corner_radius: number }
   | { type: "ellipse"; x: number; y: number; w: number; h: number }
   | { type: "freehand"; points: PointF[] }
   | { type: "highlighter"; points: PointF[] }
+  | {
+      type: "polyline";
+      points: PointF[];
+      start_cap?: LineCapShape;
+      end_cap?: LineCapShape;
+    }
+  | {
+      type: "polygon";
+      points: PointF[];
+    }
   | { type: "text"; x: number; y: number; w: number; h: number; text: string; bg_box: boolean }
   | {
       type: "callout";
@@ -143,8 +188,15 @@ export interface Annotation {
   dash_style: DashStyle;
   shadow: boolean;
   font_size: number;
+  font_family?: string | null;
   font_bold: boolean;
   font_italic: boolean;
+  font_underline?: boolean;
+  font_strikethrough?: boolean;
+  text_align?: TextAlign;
+  text_outline_color?: RGBA | null;
+  text_outline_width?: number;
+  rotation?: number;
   z_index: number;
 }
 
@@ -198,6 +250,10 @@ export interface HotkeyConfig {
   ocr_region: string;
   recorder_toggle: string;
   screen_draw: string;
+  color_picker: string;
+  magnifier: string;
+  ruler: string;
+  toggle_panel: string;
 }
 
 export interface PostCapturePipeline {
@@ -301,6 +357,8 @@ export interface PinState {
   title: string;
   width: number;
   height: number;
+  base_width: number;
+  base_height: number;
   opacity: number;
   scale: number;
   click_through: boolean;

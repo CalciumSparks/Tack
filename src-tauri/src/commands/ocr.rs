@@ -59,3 +59,8 @@ pub async fn ocr_recognize_region(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[tauri::command]
+pub async fn take_pending_ocr_result(state: State<'_, AppState>) -> Result<Option<OcrResult>, String> {
+    Ok(state.pending_ocr_result.lock().unwrap().take())
+}

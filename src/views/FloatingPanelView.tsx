@@ -35,10 +35,12 @@ import {
 import { tackApi } from "../lib/tauri";
 import { startWindowDragOnMouseDown } from "../lib/drag";
 import { useI18n } from "../lib/i18n";
-import type { AppSettings, CaptureMode, OutputTarget, ScrollProgressPayload } from "../lib/types";
+import { useTheme } from "../lib/theme";
+import type { AppSettings, CaptureMode, HotkeyStatus, OutputTarget, ScrollProgressPayload } from "../lib/types";
 
 export function FloatingPanelView() {
   const { t, isZh } = useI18n();
+  const { isLight: syncedLight } = useTheme();
   const OUTPUT_OPTIONS: { id: OutputTarget; label: string }[] = [
     { id: "editor", label: t.panel.outEditor },
     { id: "clipboard", label: t.panel.outClipboard },
@@ -47,6 +49,7 @@ export function FloatingPanelView() {
     { id: "ocr", label: t.panel.outOcr },
   ];
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [hotkeyStatuses, setHotkeyStatuses] = useState<HotkeyStatus[]>([]);
   const [menu, setMenu] = useState<"none" | "output" | "tools">("none");
   const [toast, setToast] = useState<string | null>(null);
   const [docked, setDocked] = useState<string | null>(null);
@@ -58,10 +61,12 @@ export function FloatingPanelView() {
 
   useEffect(() => {
     tackApi.getSettings().then(setSettings).catch(() => {});
+    tackApi.getHotkeyStatuses().then(setHotkeyStatuses).catch(() => {});
     const unsubs: (() => void)[] = [];
-    listen<AppSettings>("tack://settings-updated", (e) => setSettings(e.payload)).then((u) =>
-      unsubs.push(u)
-    );
+    listen<AppSettings>("tack://settings-updated", (e) => {
+      setSettings(e.payload);
+      tackApi.getHotkeyStatuses().then(setHotkeyStatuses).catch(() => {});
+    }).then((u) => unsubs.push(u));
     listen<string>("tack://toast", (e) => {
       setToast(e.payload);
       setTimeout(() => setToast(null), 2600);
@@ -77,8 +82,8 @@ export function FloatingPanelView() {
 
   useEffect(() => {
     if (docked) return;
-    const height = menu === "none" ? 48 : 396;
-    getCurrentWindow().setSize(new LogicalSize(528, height)).catch(() => {});
+    const height = menu === "none" ? 48 : menu === "tools" ? 416 : 330;
+    getCurrentWindow().setSize(new LogicalSize(596, height)).catch(() => {});
   }, [menu, docked]);
 
   const trigger = async (mode: CaptureMode) => {
@@ -137,7 +142,12 @@ export function FloatingPanelView() {
     );
   }
 
-  const isLight = settings?.theme === "light";
+  const isLight = settings ? settings.theme === "light" : syncedLight;
+  const activeOutputLabel =
+    OUTPUT_OPTIONS.find((o) => o.id === settings?.default_output)?.label ?? t.panel.outEditor;
+  const hk = settings?.hotkeys;
+  const withKey = (label: string, key?: string) => (key && key.trim() ? `${label} (${key})` : label);
+  const conflictCount = hotkeyStatuses.filter((h) => h.shortcut.trim() && !h.registered).length;
 
   return (
     <div className="flex h-screen w-screen flex-col bg-transparent overflow-hidden">
@@ -155,7 +165,9 @@ export function FloatingPanelView() {
         data-tauri-drag-region
         onDoubleClick={() => tackApi.openEditorWindow()}
         title={t.panel.dragHint}
-        className="flex h-8 cursor-grab items-center gap-1.5 rounded-lg px-1.5 active:cursor-grabbing hover:bg-white/5"
+        className={`flex h-8 shrink-0 cursor-grab items-center gap-1.5 rounded-lg px-1.5 active:cursor-grabbing ${
+          isLight ? "hover:bg-slate-200/70" : "hover:bg-white/5"
+        }`}
       >
         <div className="flex h-5 w-5 items-center justify-center rounded-md bg-gradient-to-br from-blue-500 to-indigo-600 shadow-sm pointer-events-none">
           <div className="h-2 w-2 rounded-full bg-amber-300 ring-2 ring-white/80" />
@@ -163,75 +175,87 @@ export function FloatingPanelView() {
         <span className="text-[11px] font-bold tracking-tight pointer-events-none pr-0.5">Tack</span>
       </div>
 
-      <div className="mx-0.5 h-5 w-px bg-current opacity-15" />
+      <div className="mx-0.5 h-5 w-px shrink-0 bg-current opacity-15" />
 
       {/* 7 Core Capture Modes */}
-      <IconBtn title={t.panel.capActive} onClick={() => trigger("active_window")} icon={<AppWindow size={15} />} />
-      <IconBtn title={t.panel.capWindow} onClick={() => trigger("window_object")} icon={<BoxSelect size={15} />} />
-      <IconBtn title={t.panel.capRegion} onClick={() => trigger("region")} icon={<Crop size={15} />} accent />
-      <IconBtn title={t.panel.capFreehand} onClick={() => trigger("freehand")} icon={<Lasso size={15} />} />
-      <IconBtn title={t.panel.capFull} onClick={() => trigger("full_screen")} icon={<Maximize2 size={15} />} />
-      <IconBtn title={t.panel.capScroll} onClick={() => trigger("scrolling")} icon={<ScrollText size={15} />} />
-      <IconBtn title={t.panel.capFixed} onClick={() => trigger("fixed_size")} icon={<Square size={14} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capActive, hk?.active_window)} onClick={() => trigger("active_window")} icon={<AppWindow size={15} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capWindow, hk?.window_object)} onClick={() => trigger("window_object")} icon={<BoxSelect size={15} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capRegion, hk?.region)} onClick={() => trigger("region")} icon={<Crop size={15} />} accent />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capFreehand, hk?.freehand)} onClick={() => trigger("freehand")} icon={<Lasso size={15} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capFull, hk?.full_screen)} onClick={() => trigger("full_screen")} icon={<Maximize2 size={15} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capScroll, hk?.scrolling)} onClick={() => trigger("scrolling")} icon={<ScrollText size={15} />} />
+      <IconBtn isLight={isLight} title={withKey(t.panel.capFixed, hk?.fixed_size)} onClick={() => trigger("fixed_size")} icon={<Square size={14} />} />
 
-      <div className="mx-0.5 h-5 w-px bg-current opacity-15" />
+      <div className="mx-0.5 h-5 w-px shrink-0 bg-current opacity-15" />
 
       {/* Screen Recorder */}
       <IconBtn
-        title={t.panel.recorder}
+        isLight={isLight}
+        title={withKey(t.panel.recorder, hk?.recorder_toggle)}
         onClick={() => {
           setMenu("none");
           tackApi.openToolWindow("recorder");
         }}
-        icon={<Video size={15} className="text-rose-400" />}
+        icon={<Video size={15} className={isLight ? "text-rose-500" : "text-rose-400"} />}
       />
 
       {/* Output Target Menu */}
-      <div className="relative">
+      <div className="relative shrink-0">
         <button
-          title={`${t.panel.output}: ${settings?.default_output ?? "editor"}`}
+          title={`${t.panel.output}: ${activeOutputLabel}`}
           onClick={() => setMenu(menu === "output" ? "none" : "output")}
-          className="flex h-8 items-center gap-0.5 rounded-lg px-1.5 text-xs hover:bg-blue-500/20 transition"
+          className={`flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-xs transition ${
+            isLight ? "hover:bg-blue-500/15" : "hover:bg-blue-500/20"
+          }`}
         >
-          <Send size={14} className="text-sky-400" />
+          <Send size={14} className={isLight ? "text-sky-600" : "text-sky-400"} />
           <ChevronDown size={11} className="opacity-60" />
         </button>
       </div>
 
       {/* Tools & Utilities Menu */}
-      <div className="relative">
+      <div className="relative shrink-0">
         <button
           title={t.panel.toolsTitle}
           onClick={() => setMenu(menu === "tools" ? "none" : "tools")}
-          className="flex h-8 items-center gap-0.5 rounded-lg px-1.5 text-xs hover:bg-blue-500/20 transition"
+          className={`flex h-7 items-center gap-0.5 rounded-lg px-1.5 text-xs transition ${
+            isLight ? "hover:bg-blue-500/15" : "hover:bg-blue-500/20"
+          }`}
         >
-          <Wrench size={14} className="text-amber-300" />
+          <Wrench size={14} className={isLight ? "text-amber-600" : "text-amber-300"} />
           <ChevronDown size={11} className="opacity-60" />
         </button>
       </div>
 
       {/* OCR Quick Button */}
       <IconBtn
-        title={t.panel.ocr}
+        isLight={isLight}
+        title={withKey(t.panel.ocr, hk?.ocr_region)}
         onClick={() => trigger("ocr_region")}
         icon={<ScanText size={14} />}
       />
 
-      <div className="mx-0.5 h-5 w-px bg-current opacity-15" />
+      <div className="mx-0.5 h-5 w-px shrink-0 bg-current opacity-15" />
 
       {/* Settings, Dock, Minimize, Close */}
-      <IconBtn
-        title={t.panel.settings}
-        onClick={() => {
-          setMenu("none");
-          tackApi.openToolWindow("settings");
-        }}
-        icon={<Settings size={14} />}
-      />
-      <IconBtn title={t.panel.dockEdge} onClick={() => tackApi.togglePanelDock("right")} icon={<PanelLeftClose size={14} />} />
-      <IconBtn title={t.panel.hideTray} onClick={() => getCurrentWindow().hide()} icon={<Minimize2 size={13} />} />
-      <IconBtn title={t.panel.openEditor} onClick={() => tackApi.openEditorWindow()} icon={<MousePointer2 size={13} />} />
-      <IconBtn title={t.panel.quit} onClick={() => getCurrentWindow().close()} icon={<X size={13} />} danger />
+      <div className="relative shrink-0">
+        <IconBtn
+          isLight={isLight}
+          title={conflictCount > 0 ? `${t.panel.settings} · ${t.settings.hotkeyConflictBanner(conflictCount)}` : t.panel.settings}
+          onClick={() => {
+            setMenu("none");
+            tackApi.openToolWindow("settings");
+          }}
+          icon={<Settings size={14} />}
+        />
+        {conflictCount > 0 && (
+          <span className="pointer-events-none absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-amber-400 ring-1 ring-slate-900" />
+        )}
+      </div>
+      <IconBtn isLight={isLight} title={t.panel.dockEdge} onClick={() => tackApi.togglePanelDock("right")} icon={<PanelLeftClose size={14} />} />
+      <IconBtn isLight={isLight} title={t.panel.hideTray} onClick={() => getCurrentWindow().hide()} icon={<Minimize2 size={13} />} />
+      <IconBtn isLight={isLight} title={t.panel.openEditor} onClick={() => tackApi.openEditorWindow()} icon={<MousePointer2 size={13} />} />
+      <IconBtn isLight={isLight} title={t.panel.quit} onClick={() => tackApi.quitApp()} icon={<X size={13} />} danger />
 
       {/* Scroll Capture Progress Pill */}
       {scrollState && (
@@ -290,8 +314,12 @@ export function FloatingPanelView() {
                   {settings?.default_output === o.id && <span className="text-blue-400">●</span>}
                 </button>
               ))}
-              <div className="my-1 h-px bg-slate-700/50" />
-              <label className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1 hover:bg-white/5">
+              <div className={`my-1 h-px ${isLight ? "bg-slate-200" : "bg-slate-700/50"}`} />
+              <label
+                className={`flex cursor-pointer items-center justify-between rounded-md px-2 py-1 ${
+                  isLight ? "hover:bg-slate-100" : "hover:bg-white/5"
+                }`}
+              >
                 <span className="opacity-80">{t.panel.includeCursor}</span>
                 <input
                   type="checkbox"
@@ -305,7 +333,11 @@ export function FloatingPanelView() {
                 <select
                   value={settings?.capture_delay_secs ?? 0}
                   onChange={(e) => updateSettings({ capture_delay_secs: Number(e.target.value) })}
-                  className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-white border border-slate-600"
+                  className={`rounded border px-1.5 py-0.5 text-[11px] ${
+                    isLight
+                      ? "bg-slate-100 text-slate-800 border-slate-300"
+                      : "bg-slate-800 text-white border-slate-600"
+                  }`}
                 >
                   {[0, 1, 2, 3, 5, 10].map((s) => (
                     <option key={s} value={s}>
@@ -320,21 +352,21 @@ export function FloatingPanelView() {
           {menu === "tools" && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`ml-auto mr-12 w-52 rounded-xl border p-1.5 text-xs shadow-2xl ${
+              className={`ml-auto mr-8 w-64 rounded-xl border p-1.5 text-xs shadow-2xl ${
                 isLight
                   ? "border-slate-300 bg-white/98 text-slate-800"
                   : "border-slate-600/70 bg-[#1a1f2e]/98 text-slate-100"
               }`}
             >
-              <ToolItem icon={<Search size={13} />} label={t.panel.magnifier} onClick={() => { setMenu("none"); tackApi.openToolWindow("magnifier"); }} />
-              <ToolItem icon={<Pipette size={13} />} label={t.panel.colorPicker} onClick={() => { setMenu("none"); tackApi.openToolWindow("colorpicker"); }} />
-              <ToolItem icon={<Ruler size={13} />} label={t.panel.ruler} onClick={() => { setMenu("none"); tackApi.openToolWindow("ruler"); }} />
+              <ToolItem icon={<Search size={13} />} label={t.panel.magnifier} shortcut={hk?.magnifier} onClick={() => { setMenu("none"); tackApi.openToolWindow("magnifier"); }} />
+              <ToolItem icon={<Pipette size={13} />} label={t.panel.colorPicker} shortcut={hk?.color_picker} onClick={() => { setMenu("none"); tackApi.openToolWindow("colorpicker"); }} />
+              <ToolItem icon={<Ruler size={13} />} label={t.panel.ruler} shortcut={hk?.ruler} onClick={() => { setMenu("none"); tackApi.openToolWindow("ruler"); }} />
               <ToolItem icon={<Crosshair size={13} />} label={t.panel.crosshair} onClick={() => { setMenu("none"); tackApi.openToolWindow("crosshair"); }} />
               <ToolItem icon={<Focus size={13} />} label={t.panel.focus} onClick={() => { setMenu("none"); tackApi.openToolWindow("focus"); }} />
-              <ToolItem icon={<PenTool size={13} />} label={t.panel.screenDraw} onClick={() => { setMenu("none"); tackApi.openToolWindow("screendraw"); }} />
+              <ToolItem icon={<PenTool size={13} />} label={t.panel.screenDraw} shortcut={hk?.screen_draw} onClick={() => { setMenu("none"); tackApi.openToolWindow("screendraw"); }} />
               <div className="my-1 h-px bg-slate-700/50" />
-              <ToolItem icon={<ScanText size={13} />} label={t.panel.ocr} onClick={() => trigger("ocr_region")} />
-              <ToolItem icon={<Repeat size={13} />} label={t.panel.repeatLast} onClick={() => trigger("repeat_last")} />
+              <ToolItem icon={<ScanText size={13} />} label={t.panel.ocr} shortcut={hk?.ocr_region} onClick={() => trigger("ocr_region")} />
+              <ToolItem icon={<Repeat size={13} />} label={t.panel.repeatLast} shortcut={hk?.repeat_last} onClick={() => trigger("repeat_last")} />
               <ToolItem icon={<ClipboardPaste size={13} />} label={t.panel.fromClipboard} onClick={openClipboard} />
               <ToolItem icon={<FolderOpen size={13} />} label={t.panel.openFile} onClick={openFile} />
               <ToolItem icon={<Film size={13} />} label={t.panel.videoEditor} onClick={() => { setMenu("none"); tackApi.openVideoEditor(); }} />
@@ -352,22 +384,30 @@ function IconBtn({
   icon,
   accent,
   danger,
+  isLight,
 }: {
   title: string;
   onClick: () => void;
   icon: React.ReactNode;
   accent?: boolean;
   danger?: boolean;
+  isLight?: boolean;
 }) {
   return (
     <button
       title={title}
       onClick={onClick}
-      className={`flex h-8 w-8 items-center justify-center rounded-lg transition active:scale-95 ${
+      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition active:scale-95 ${
         accent
-          ? "bg-blue-500/20 text-blue-300 hover:bg-blue-500 hover:text-white"
+          ? isLight
+            ? "bg-blue-500/15 text-blue-600 hover:bg-blue-600 hover:text-white"
+            : "bg-blue-500/20 text-blue-300 hover:bg-blue-500 hover:text-white"
           : danger
-          ? "hover:bg-rose-500/80 hover:text-white text-slate-400"
+          ? isLight
+            ? "hover:bg-rose-500 hover:text-white text-slate-500"
+            : "hover:bg-rose-500/80 hover:text-white text-slate-400"
+          : isLight
+          ? "hover:bg-slate-200/80 text-slate-700"
           : "hover:bg-white/10"
       }`}
     >
@@ -379,10 +419,12 @@ function IconBtn({
 function ToolItem({
   icon,
   label,
+  shortcut,
   onClick,
 }: {
   icon: React.ReactNode;
   label: string;
+  shortcut?: string;
   onClick: () => void;
 }) {
   return (
@@ -391,7 +433,12 @@ function ToolItem({
       className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-blue-500/25 transition"
     >
       <span className="text-slate-400">{icon}</span>
-      <span>{label}</span>
+      <span className="flex-1 truncate">{label}</span>
+      {shortcut && shortcut.trim() && (
+        <kbd className="rounded bg-slate-500/20 px-1 py-0.5 font-mono text-[9px] opacity-75">
+          {shortcut}
+        </kbd>
+      )}
     </button>
   );
 }

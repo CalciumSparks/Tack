@@ -67,19 +67,32 @@ unsafe fn is_own_process(hwnd: HWND) -> bool {
 pub fn active_window_info() -> TackResult<WindowInfo> {
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return Err(TackError::Platform("No active foreground window".to_string()));
+        let is_shell_or_self = if hwnd.0.is_null() {
+            true
+        } else {
+            let cls = window_class(hwnd);
+            is_own_process(hwnd)
+                || matches!(
+                    cls.as_str(),
+                    "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+                )
+        };
+        if !is_shell_or_self {
+            if let Some(rect) = window_rect(hwnd) {
+                return Ok(WindowInfo {
+                    id: hwnd.0 as usize as u64,
+                    title: window_title(hwnd),
+                    class_name: window_class(hwnd),
+                    rect,
+                    is_child: false,
+                    z_order: 0,
+                });
+            }
         }
-        let rect = window_rect(hwnd)
-            .ok_or_else(|| TackError::Platform("Active window has empty bounds".to_string()))?;
-        Ok(WindowInfo {
-            id: hwnd.0 as usize as u64,
-            title: window_title(hwnd),
-            class_name: window_class(hwnd),
-            rect,
-            is_child: false,
-            z_order: 0,
-        })
+        let wins = list_windows(false)?;
+        wins.into_iter()
+            .next()
+            .ok_or_else(|| TackError::Platform("No active foreground window".to_string()))
     }
 }
 
@@ -91,6 +104,9 @@ struct EnumCtx {
 
 unsafe extern "system" fn enum_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut EnumCtx);
+    if ctx.list.len() >= 400 {
+        return BOOL(0);
+    }
     if IsWindowVisible(hwnd).as_bool() {
         if let Some(rect) = window_rect(hwnd) {
             ctx.list.push(WindowInfo {

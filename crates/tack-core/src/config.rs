@@ -18,22 +18,47 @@ pub struct HotkeyConfig {
     pub ocr_region: String,
     pub recorder_toggle: String,
     pub screen_draw: String,
+    #[serde(default = "default_hk_color_picker")]
+    pub color_picker: String,
+    #[serde(default = "default_hk_magnifier")]
+    pub magnifier: String,
+    #[serde(default = "default_hk_ruler")]
+    pub ruler: String,
+    #[serde(default = "default_hk_toggle_panel")]
+    pub toggle_panel: String,
+}
+
+fn default_hk_color_picker() -> String {
+    "Alt+Shift+C".to_string()
+}
+fn default_hk_magnifier() -> String {
+    "Alt+Shift+M".to_string()
+}
+fn default_hk_ruler() -> String {
+    "Alt+Shift+U".to_string()
+}
+fn default_hk_toggle_panel() -> String {
+    "Alt+Shift+T".to_string()
 }
 
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
-            active_window: "Alt+PrintScreen".to_string(),
-            window_object: "Shift+PrintScreen".to_string(),
-            region: "Ctrl+PrintScreen".to_string(),
-            freehand: "Ctrl+Shift+F".to_string(),
-            full_screen: "PrintScreen".to_string(),
-            scrolling: "Ctrl+Alt+PrintScreen".to_string(),
-            fixed_size: "Ctrl+Shift+X".to_string(),
-            repeat_last: "Ctrl+Shift+R".to_string(),
-            ocr_region: "Ctrl+Shift+O".to_string(),
-            recorder_toggle: "Ctrl+Shift+V".to_string(),
-            screen_draw: "Ctrl+Shift+D".to_string(),
+            active_window: "Alt+Shift+W".to_string(),
+            window_object: "Alt+Shift+E".to_string(),
+            region: "Alt+Shift+A".to_string(),
+            freehand: "Alt+Shift+H".to_string(),
+            full_screen: "Alt+Shift+F".to_string(),
+            scrolling: "Alt+Shift+S".to_string(),
+            fixed_size: "Alt+Shift+X".to_string(),
+            repeat_last: "Alt+Shift+R".to_string(),
+            ocr_region: "Alt+Shift+O".to_string(),
+            recorder_toggle: "Alt+Shift+V".to_string(),
+            screen_draw: "Alt+Shift+D".to_string(),
+            color_picker: default_hk_color_picker(),
+            magnifier: default_hk_magnifier(),
+            ruler: default_hk_ruler(),
+            toggle_panel: default_hk_toggle_panel(),
         }
     }
 }
@@ -168,10 +193,29 @@ pub fn settings_file_path() -> PathBuf {
     }
 }
 
+fn is_legacy_conflicted_hotkeys(hk: &HotkeyConfig) -> bool {
+    let v1 = hk.active_window == "Alt+PrintScreen"
+        && hk.region == "Ctrl+PrintScreen"
+        && hk.fixed_size == "Ctrl+Shift+X"
+        && hk.ocr_region == "Ctrl+Shift+O";
+    let v2 = hk.active_window == "Ctrl+Alt+W"
+        && hk.region == "Ctrl+Alt+A"
+        && hk.color_picker == "Ctrl+Alt+C"
+        && hk.toggle_panel == "Ctrl+Alt+T";
+    v1 || v2
+}
+
 pub fn load_settings() -> AppSettings {
     let path = settings_file_path();
     match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
+        Ok(content) => {
+            let mut s: AppSettings = serde_json::from_str(&content).unwrap_or_default();
+            if is_legacy_conflicted_hotkeys(&s.hotkeys) {
+                s.hotkeys = HotkeyConfig::default();
+                let _ = save_settings(&s);
+            }
+            s
+        }
         Err(_) => AppSettings::default(),
     }
 }
@@ -196,7 +240,16 @@ mod tests {
         assert_eq!(def.language, "auto");
         let mut val = serde_json::to_value(&def).unwrap();
         val.as_object_mut().unwrap().remove("language");
+        let hk_obj = val.get_mut("hotkeys").unwrap().as_object_mut().unwrap();
+        hk_obj.remove("color_picker");
+        hk_obj.remove("magnifier");
+        hk_obj.remove("ruler");
+        hk_obj.remove("toggle_panel");
         let legacy: AppSettings = serde_json::from_value(val).unwrap();
         assert_eq!(legacy.language, "auto");
+        assert_eq!(legacy.hotkeys.color_picker, "Alt+Shift+C");
+        assert_eq!(legacy.hotkeys.magnifier, "Alt+Shift+M");
+        assert_eq!(legacy.hotkeys.ruler, "Alt+Shift+U");
+        assert_eq!(legacy.hotkeys.toggle_panel, "Alt+Shift+T");
     }
 }

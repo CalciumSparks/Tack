@@ -46,7 +46,9 @@ export function RulerView() {
     setVertical(next);
     const w = window.innerWidth;
     const h = window.innerHeight;
-    await getCurrentWindow().setSize(new LogicalSize(h, w));
+    const nw = Math.max(128, Math.round(h));
+    const nh = Math.max(128, Math.round(w));
+    await getCurrentWindow().setSize(new LogicalSize(nw, nh));
   };
 
   const toggleProtractor = async () => {
@@ -122,7 +124,11 @@ export function RulerView() {
                 {major && (
                   <text
                     x={cx + (r - 28) * Math.cos(a)}
-                    y={cy - (r - 28) * Math.sin(a) + 3}
+                    y={
+                      deg === 0 || deg === 180
+                        ? cy - 8
+                        : cy - (r - 28) * Math.sin(a) + 3
+                    }
                     textAnchor="middle"
                     fill="#fde68a"
                     fontSize="9"
@@ -148,7 +154,6 @@ export function RulerView() {
         </svg>
 
         <div
-          data-tauri-drag-region
           onMouseDown={(e) => {
             e.stopPropagation();
             startWindowDragOnMouseDown(e);
@@ -185,8 +190,9 @@ export function RulerView() {
   return (
     <div
       style={{ opacity }}
-      className="relative h-screen w-screen overflow-hidden rounded-lg border border-amber-400/70 bg-[#1a1f2c]/95 text-amber-100 select-none shadow-2xl"
-      onClick={(e) => {
+      onMouseDown={startWindowDragOnMouseDown}
+      className="relative h-screen w-screen overflow-hidden rounded-lg border border-amber-400/70 bg-[#1a1f2c]/95 text-amber-100 select-none shadow-2xl cursor-grab active:cursor-grabbing"
+      onDoubleClick={(e) => {
         const pos = vertical ? e.clientY : e.clientX;
         setMarkers((m) => [...m.slice(-6), Math.round(pos)]);
       }}
@@ -196,14 +202,28 @@ export function RulerView() {
         const mid = pos % 50 === 0;
         const len = major ? 26 : mid ? 16 : 9;
         return vertical ? (
-          <div key={pos} style={{ top: pos }} className="pointer-events-none absolute left-0 flex items-center">
-            <div style={{ width: len }} className="h-px bg-amber-300/90" />
-            {major && <span className="ml-1 font-mono text-[9px] text-amber-200">{formatUnit(pos)}</span>}
+          <div key={pos} className="pointer-events-none">
+            <div style={{ top: pos, width: len }} className="absolute left-0 h-px bg-amber-300/90" />
+            {major && (
+              <span
+                style={{ top: pos === 0 ? 2 : pos - 5, left: 28 }}
+                className="absolute font-mono text-[9px] leading-none text-amber-200"
+              >
+                {formatUnit(pos)}
+              </span>
+            )}
           </div>
         ) : (
-          <div key={pos} style={{ left: pos }} className="pointer-events-none absolute top-0 flex flex-col items-center">
-            <div style={{ height: len }} className="w-px bg-amber-300/90" />
-            {major && <span className="mt-0.5 font-mono text-[9px] text-amber-200">{formatUnit(pos)}</span>}
+          <div key={pos} className="pointer-events-none">
+            <div style={{ left: pos, height: len }} className="absolute top-0 w-px bg-amber-300/90" />
+            {major && (
+              <span
+                style={{ left: pos + 3, top: 26 }}
+                className="absolute font-mono text-[9px] leading-none text-amber-200"
+              >
+                {formatUnit(pos)}
+              </span>
+            )}
           </div>
         );
       })}
@@ -211,7 +231,7 @@ export function RulerView() {
       {markers.map((pos, idx) =>
         vertical ? (
           <div key={`${pos}-${idx}`} style={{ top: pos }} className="pointer-events-none absolute inset-x-0 h-px bg-sky-400">
-            <span className="absolute right-1 -top-3 rounded bg-sky-600 px-1 font-mono text-[9px] text-white">
+            <span className="absolute left-1 -top-3.5 z-10 rounded bg-sky-600 px-1 font-mono text-[9px] text-white">
               {formatUnit(pos)}{unit}
             </span>
           </div>
@@ -225,11 +245,10 @@ export function RulerView() {
       )}
 
       <div
-        data-tauri-drag-region
         onMouseDown={startWindowDragOnMouseDown}
-        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
         className={`absolute flex items-center gap-1.5 rounded-md bg-slate-900/90 px-2 py-1 text-[10px] cursor-grab ${
-          vertical ? "bottom-2 left-1/2 -translate-x-1/2 flex-col" : "bottom-2 left-1/2 -translate-x-1/2"
+          vertical ? "right-1.5 top-1/2 -translate-y-1/2 flex-col" : "bottom-2 left-1/2 -translate-x-1/2"
         }`}
       >
         <span className="font-mono text-amber-300 pointer-events-none">

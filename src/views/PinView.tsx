@@ -101,7 +101,7 @@ export function PinView({ pinId }: { pinId: string }) {
         data-tauri-drag-region
         onDoubleClick={() => tackApi.openEditorWindow()}
         draggable={false}
-        className="h-full w-full object-contain pointer-events-auto"
+        className="h-full w-full block object-cover pointer-events-auto"
       />
 
       {hover && (

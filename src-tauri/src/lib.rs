@@ -31,28 +31,28 @@ fn handle_action(app: &AppHandle, action: &str) {
                 let _ = trigger_capture(app_clone.clone(), st, CaptureMode::ActiveWindow, None).await;
             }
             "capture_window" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::WindowObject, "capture", None, None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::WindowObject, "capture", None, None).await;
             }
             "capture_region" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "capture", None, None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "capture", None, None).await;
             }
             "capture_freehand" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Freehand, "capture", None, None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Freehand, "capture", None, None).await;
             }
             "capture_fullscreen" => {
                 let _ = trigger_capture(app_clone.clone(), st, CaptureMode::FullScreen, None).await;
             }
             "capture_scrolling" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "scroll", None, None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "scroll", None, None).await;
             }
             "capture_fixed" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::FixedSize, "capture", None, None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::FixedSize, "capture", None, None).await;
             }
             "capture_repeat" => {
                 let _ = trigger_capture(app_clone.clone(), st, CaptureMode::RepeatLast, None).await;
             }
             "capture_ocr" => {
-                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "ocr", Some(tack_core::OutputTarget::Ocr), None);
+                let _ = start_overlay_for_purpose(&app_clone, &st, CaptureMode::Region, "ocr", Some(tack_core::OutputTarget::Ocr), None).await;
             }
             "tool_recorder" => {
                 let vrect = st.platform.virtual_screen_rect().unwrap_or_default();
@@ -121,6 +121,10 @@ pub fn register_configured_hotkeys(app: &AppHandle, state: &AppState) {
         ("capture_ocr", hk.ocr_region),
         ("tool_recorder", hk.recorder_toggle),
         ("tool_screendraw", hk.screen_draw),
+        ("tool_colorpicker", hk.color_picker),
+        ("tool_magnifier", hk.magnifier),
+        ("tool_ruler", hk.ruler),
+        ("toggle_panel", hk.toggle_panel),
     ];
 
     let mut statuses = Vec::with_capacity(bindings.len());
@@ -159,31 +163,40 @@ pub fn register_configured_hotkeys(app: &AppHandle, state: &AppState) {
 }
 
 pub fn build_tray_menu(app: &AppHandle, is_zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let hk = app.state::<AppState>().settings.lock().unwrap().hotkeys.clone();
+    let fmt = |zh: &str, en: &str, key: &str| -> String {
+        let base = if is_zh { zh } else { en };
+        if key.trim().is_empty() {
+            base.to_string()
+        } else {
+            format!("{} ({})", base, key)
+        }
+    };
     let l = |zh: &'static str, en: &'static str| if is_zh { zh } else { en };
     Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, "capture_region", l("捕获矩形区域", "Capture Region"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_active", l("捕获活动窗口", "Capture Active Window"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_window", l("捕获窗口 / 控件", "Capture Window / Object"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_freehand", l("捕获手绘区域", "Capture Freehand"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_fullscreen", l("捕获全屏", "Capture Full Screen"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_scrolling", l("捕获滚动窗口", "Capture Scrolling Window"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_fixed", l("捕获固定区域", "Capture Fixed Region"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_repeat", l("重复上次捕获", "Repeat Last Capture"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "capture_ocr", l("文字识别 (OCR)", "Extract Text (OCR)"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_region", fmt("捕获矩形区域", "Capture Region", &hk.region), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_active", fmt("捕获活动窗口", "Capture Active Window", &hk.active_window), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_window", fmt("捕获窗口 / 控件", "Capture Window / Object", &hk.window_object), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_freehand", fmt("捕获手绘区域", "Capture Freehand", &hk.freehand), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_fullscreen", fmt("捕获全屏", "Capture Full Screen", &hk.full_screen), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_scrolling", fmt("捕获滚动窗口", "Capture Scrolling Window", &hk.scrolling), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_fixed", fmt("捕获固定区域", "Capture Fixed Region", &hk.fixed_size), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_repeat", fmt("重复上次捕获", "Repeat Last Capture", &hk.repeat_last), true, None::<&str>)?,
+            &MenuItem::with_id(app, "capture_ocr", fmt("文字识别 (OCR)", "Extract Text (OCR)", &hk.ocr_region), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "tool_recorder", l("屏幕录像机", "Screen Recorder"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "tool_recorder", fmt("屏幕录像机", "Screen Recorder", &hk.recorder_toggle), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "tool_magnifier", l("屏幕放大镜", "Screen Magnifier"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "tool_colorpicker", l("屏幕取色器", "Color Picker"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "tool_ruler", l("屏幕标尺 / 量角器", "Screen Ruler"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "tool_magnifier", fmt("屏幕放大镜", "Screen Magnifier", &hk.magnifier), true, None::<&str>)?,
+            &MenuItem::with_id(app, "tool_colorpicker", fmt("屏幕取色器", "Color Picker", &hk.color_picker), true, None::<&str>)?,
+            &MenuItem::with_id(app, "tool_ruler", fmt("屏幕标尺 / 量角器", "Screen Ruler", &hk.ruler), true, None::<&str>)?,
             &MenuItem::with_id(app, "tool_crosshair", l("屏幕十字线", "Screen Crosshair"), true, None::<&str>)?,
             &MenuItem::with_id(app, "tool_focus", l("屏幕聚焦", "Screen Focus"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "tool_screendraw", l("屏幕画笔", "Screen Draw"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "tool_screendraw", fmt("屏幕画笔", "Screen Draw", &hk.screen_draw), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "open_editor", l("打开编辑器", "Open Editor"), true, None::<&str>)?,
-            &MenuItem::with_id(app, "toggle_panel", l("显示 / 隐藏浮动栏", "Show / Hide Panel"), true, None::<&str>)?,
+            &MenuItem::with_id(app, "toggle_panel", fmt("显示 / 隐藏浮动栏", "Show / Hide Panel", &hk.toggle_panel), true, None::<&str>)?,
             &MenuItem::with_id(app, "open_settings", l("设置", "Settings"), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", l("退出 Tack", "Quit Tack"), true, None::<&str>)?,
@@ -327,6 +340,7 @@ pub fn run() {
             ocr_list_languages,
             ocr_recognize_tab,
             ocr_recognize_region,
+            take_pending_ocr_result,
             // Settings
             get_settings,
             save_settings,
@@ -335,6 +349,7 @@ pub fn run() {
             preview_filename_template,
             toggle_panel_dock,
             sync_tray_locale,
+            quit_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Tack");

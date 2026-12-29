@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "tack-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3442,7 +3442,7 @@ dependencies = [
 
 [[package]]
 name = "tack-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "tack-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde",
@@ -3471,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "tack-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "gif 0.13.3",

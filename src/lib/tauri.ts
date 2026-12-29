@@ -80,10 +80,11 @@ export const tackApi = {
   startRecorderRegionPick: () => invoke<void>("start_recorder_region_pick"),
   getOverlayMetadata: () => invoke<OverlayMetadata>("get_overlay_metadata"),
   getOverlaySnapshotUrl: () => fetchPngBlobUrl("get_overlay_snapshot_png"),
-  completeRegionCapture: (rect: Rect, actionOverride?: OutputTarget) =>
+  completeRegionCapture: (rect: Rect, actionOverride?: OutputTarget, startScroll?: boolean) =>
     invoke<CaptureResultInfo | null>("complete_region_capture", {
       rect,
       actionOverride: actionOverride ?? null,
+      startScroll: startScroll ?? null,
     }),
   completeWindowCapture: (rect: Rect, title: string, actionOverride?: OutputTarget) =>
     invoke<CaptureResultInfo>("complete_window_capture", {
@@ -235,6 +236,7 @@ export const tackApi = {
     }),
   ocrRecognizeRegion: (rect: Rect, language?: string) =>
     invoke<OcrResult>("ocr_recognize_region", { rect, language: language ?? null }),
+  takePendingOcrResult: () => invoke<OcrResult | null>("take_pending_ocr_result"),
 
   // Settings
   getSettings: () => invoke<AppSettings>("get_settings"),
@@ -245,4 +247,5 @@ export const tackApi = {
     invoke<string>("preview_filename_template", { template, counter, title }),
   togglePanelDock: (edge: string | null) => invoke<string | null>("toggle_panel_dock", { edge }),
   syncTrayLocale: (isZh: boolean) => invoke<void>("sync_tray_locale", { isZh }),
+  quitApp: () => invoke<void>("quit_app"),
 };

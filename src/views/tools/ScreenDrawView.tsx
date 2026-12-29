@@ -13,15 +13,34 @@ export function ScreenDrawView() {
   const [size, setSize] = useState(4);
   const [drawing, setDrawing] = useState(false);
   const [start, setStart] = useState<{ x: number; y: number } | null>(null);
+  const pointsRef = useRef<{ x: number; y: number }[]>([]);
+  const baseSnapRef = useRef<ImageData | null>(null);
   const historyRef = useRef<ImageData[]>([]);
+  const dprRef = useRef(1);
+
+  const restoreUndo = () => {
+    const c = canvasRef.current;
+    const prev = historyRef.current.pop();
+    if (c && prev) c.getContext("2d")!.putImageData(prev, 0, 0);
+  };
 
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    c.width = window.innerWidth;
-    c.height = window.innerHeight;
+    const dpr = window.devicePixelRatio || 1;
+    dprRef.current = dpr;
+    c.width = Math.round(window.innerWidth * dpr);
+    c.height = Math.round(window.innerHeight * dpr);
+    const ctx = c.getContext("2d")!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") tackApi.closeWindowByLabel("tool-screendraw");
+      if (e.key === "Escape") {
+        tackApi.closeWindowByLabel("tool-screendraw");
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        restoreUndo();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -31,21 +50,21 @@ export function ScreenDrawView() {
     const c = canvasRef.current;
     if (!c) return;
     const ctx = c.getContext("2d")!;
-    historyRef.current.push(ctx.getImageData(0, 0, c.width, c.height));
+    const snap = ctx.getImageData(0, 0, c.width, c.height);
+    historyRef.current.push(snap);
     if (historyRef.current.length > 25) historyRef.current.shift();
-  };
-
-  const undo = () => {
-    const c = canvasRef.current;
-    const prev = historyRef.current.pop();
-    if (c && prev) c.getContext("2d")!.putImageData(prev, 0, 0);
+    baseSnapRef.current = snap;
   };
 
   const clear = () => {
     const c = canvasRef.current;
     if (!c) return;
     pushHistory();
-    c.getContext("2d")!.clearRect(0, 0, c.width, c.height);
+    const ctx = c.getContext("2d")!;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.restore();
   };
 
   const captureComposite = async () => {
@@ -56,33 +75,40 @@ export function ScreenDrawView() {
   };
 
   const onDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
     const c = canvasRef.current;
     if (!c) return;
     pushHistory();
     setDrawing(true);
     setStart({ x: e.clientX, y: e.clientY });
-    const ctx = c.getContext("2d")!;
-    if (tool === "pen" || tool === "highlighter") {
-      ctx.beginPath();
-      ctx.moveTo(e.clientX, e.clientY);
-    }
+    pointsRef.current = [{ x: e.clientX, y: e.clientY }];
   };
 
   const onMove = (e: React.MouseEvent) => {
     if (!drawing || !canvasRef.current || !start) return;
     const c = canvasRef.current;
     const ctx = c.getContext("2d")!;
+    const snap = baseSnapRef.current;
+    if (snap) ctx.putImageData(snap, 0, 0);
+
+    ctx.save();
+    ctx.setTransform(dprRef.current, 0, 0, dprRef.current, 0, 0);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
     if (tool === "pen" || tool === "highlighter") {
-      ctx.strokeStyle = tool === "highlighter" ? `${color}66` : color;
+      pointsRef.current.push({ x: e.clientX, y: e.clientY });
+      const pts = pointsRef.current;
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = tool === "highlighter" ? 0.36 : 1;
       ctx.lineWidth = tool === "highlighter" ? Math.max(18, size * 4) : size;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.lineTo(e.clientX, e.clientY);
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
       ctx.stroke();
     } else {
-      const snap = historyRef.current[historyRef.current.length - 1];
-      if (snap) ctx.putImageData(snap, 0, 0);
       ctx.strokeStyle = color;
+      ctx.globalAlpha = 1;
       ctx.lineWidth = size;
       ctx.beginPath();
       if (tool === "rect") {
@@ -100,6 +126,13 @@ export function ScreenDrawView() {
         ctx.stroke();
       }
     }
+    ctx.restore();
+  };
+
+  const onUp = () => {
+    setDrawing(false);
+    baseSnapRef.current = null;
+    pointsRef.current = [];
   };
 
   return (
@@ -108,7 +141,8 @@ export function ScreenDrawView() {
         ref={canvasRef}
         onMouseDown={onDown}
         onMouseMove={onMove}
-        onMouseUp={() => setDrawing(false)}
+        onMouseUp={onUp}
+        onMouseLeave={onUp}
         className="block h-full w-full cursor-crosshair"
       />
 
@@ -144,7 +178,7 @@ export function ScreenDrawView() {
           onChange={(e) => setSize(Number(e.target.value))}
           className="w-16 accent-blue-500"
         />
-        <button onClick={undo} title={t.common.undo} className="rounded-lg p-1.5 hover:bg-white/10">
+        <button onClick={restoreUndo} title={t.common.undo} className="rounded-lg p-1.5 hover:bg-white/10">
           <Undo2 size={14} />
         </button>
         <button onClick={clear} title={t.common.clear} className="rounded-lg p-1.5 hover:bg-white/10">

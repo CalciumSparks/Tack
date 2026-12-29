@@ -8,7 +8,7 @@ use tack_core::color::{format_color, ColorFormats};
 use tack_core::config::save_settings;
 use tack_core::export::encode_image;
 use tack_core::{ImageFormat, OutputTarget};
-use tauri::{AppHandle, Manager, PhysicalSize, State};
+use tauri::{AppHandle, LogicalSize, Manager, State};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CursorPatchResponse {
@@ -46,23 +46,27 @@ pub async fn sample_cursor_patch(
     state: State<'_, AppState>,
     radius: u32,
 ) -> Result<CursorPatchResponse, String> {
-    let (pt, img) = state
-        .platform
-        .sample_cursor_patch(radius)
-        .map_err(|e| e.to_string())?;
-    let cx = img.width() / 2;
-    let cy = img.height() / 2;
-    let px = img.get_pixel(cx, cy).0;
-    let png = encode_image(&img, ImageFormat::Png, 100).map_err(|e| e.to_string())?;
-    let png_base64 = base64::engine::general_purpose::STANDARD.encode(&png);
-    Ok(CursorPatchResponse {
-        cursor_x: pt.x,
-        cursor_y: pt.y,
-        width: img.width(),
-        height: img.height(),
-        center_color: format_color(px[0], px[1], px[2], px[3]),
-        png_base64,
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || {
+        let (pt, img) = platform
+            .sample_cursor_patch(radius)
+            .map_err(|e| e.to_string())?;
+        let cx = img.width() / 2;
+        let cy = img.height() / 2;
+        let px = img.get_pixel(cx, cy).0;
+        let png = encode_image(&img, ImageFormat::Png, 100).map_err(|e| e.to_string())?;
+        let png_base64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        Ok(CursorPatchResponse {
+            cursor_x: pt.x,
+            cursor_y: pt.y,
+            width: img.width(),
+            height: img.height(),
+            center_color: format_color(px[0], px[1], px[2], px[3]),
+            png_base64,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -143,9 +147,9 @@ pub async fn update_pin_window(
             let _ = win.set_ignore_cursor_events(updated.click_through);
         }
         if scale.is_some() {
-            let nw = (updated.width as f64 * updated.scale).max(100.0) as u32;
-            let nh = (updated.height as f64 * updated.scale).max(80.0) as u32;
-            let _ = win.set_size(PhysicalSize::new(nw, nh));
+            let nw = (updated.base_width * updated.scale).max(120.0);
+            let nh = (updated.base_height * updated.scale).max(80.0);
+            let _ = win.set_size(LogicalSize::new(nw, nh));
         }
     }
     Ok(updated)
@@ -175,7 +179,7 @@ pub async fn capture_screen_draw_composite(
     if let Some(win) = app.get_webview_window("tool-screendraw") {
         let _ = win.hide();
     }
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(240)).await;
     let vrect = state
         .platform
         .virtual_screen_rect()

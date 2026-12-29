@@ -53,11 +53,34 @@ pub fn close_overlay_window(app: &AppHandle) {
     }
 }
 
+pub fn compute_pin_base_size(img_w: u32, img_h: u32, scale_factor: f64) -> (f64, f64) {
+    let sf = scale_factor.max(1.0);
+    let logical_w = (img_w.max(1) as f64) / sf;
+    let logical_h = (img_h.max(1) as f64) / sf;
+    let max_w = 960.0f64;
+    let max_h = 680.0f64;
+    let min_w = 160.0f64;
+    let min_h = 100.0f64;
+
+    let mut scale = (max_w / logical_w).min(max_h / logical_h).min(1.0);
+    let mut w = logical_w * scale;
+    let mut h = logical_h * scale;
+    if w < min_w || h < min_h {
+        let up = (min_w / w.max(1.0)).max(min_h / h.max(1.0));
+        scale *= up;
+        let clamp_down = (max_w / (logical_w * scale)).min(max_h / (logical_h * scale)).min(1.0);
+        scale *= clamp_down;
+        w = logical_w * scale;
+        h = logical_h * scale;
+    }
+    (w.round().max(1.0), h.round().max(1.0))
+}
+
 pub fn open_pin_window(
     app: &AppHandle,
     pin_id: &str,
-    img_w: u32,
-    img_h: u32,
+    base_w: f64,
+    base_h: f64,
     title: &str,
 ) -> tauri::Result<WebviewWindow> {
     let label = format!("pin-{}", pin_id);
@@ -66,18 +89,11 @@ pub fn open_pin_window(
         let _ = win.set_focus();
         return Ok(win);
     }
-    let max_w = 960.0f64;
-    let max_h = 680.0f64;
-    let scale = (max_w / img_w.max(1) as f64)
-        .min(max_h / img_h.max(1) as f64)
-        .min(1.0);
-    let win_w = (img_w as f64 * scale).max(160.0);
-    let win_h = (img_h as f64 * scale).max(100.0);
 
     let url = format!("index.html?view=pin&id={}", pin_id);
     WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
         .title(format!("Tack Pin - {}", title))
-        .inner_size(win_w, win_h)
+        .inner_size(base_w, base_h)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -125,15 +141,17 @@ pub fn open_tool_window(
             .transparent(true)
             .shadow(false)
             .resizable(false)
+            .center()
             .build()?,
         "colorpicker" => builder
             .title("Tack Color Picker")
-            .inner_size(340.0, 480.0)
+            .inner_size(340.0, 512.0)
             .always_on_top(true)
             .decorations(false)
             .transparent(true)
             .shadow(false)
             .resizable(false)
+            .center()
             .build()?,
         "ruler" => builder
             .title("Tack Screen Ruler")
@@ -169,7 +187,7 @@ pub fn open_tool_window(
         }
         "recorder" => builder
             .title("Tack Recorder")
-            .inner_size(380.0, 410.0)
+            .inner_size(380.0, 476.0)
             .always_on_top(true)
             .decorations(false)
             .transparent(true)

@@ -1,6 +1,6 @@
 use crate::commands::capture::emit_tabs_updated;
 use crate::state::{AppState, PinState};
-use crate::windows::open_pin_window;
+use crate::windows::{compute_pin_base_size, open_pin_window};
 use serde::Deserialize;
 use tack_core::annotation::model::Annotation;
 use tack_core::export::pdf::{generate_multi_page_pdf, PdfExportOptions};
@@ -23,7 +23,7 @@ use tack_core::imaging::transforms::{
 use tack_core::session::{TabDetail, TabSummary};
 use tack_core::{ImageFormat, Rect};
 use tauri::ipc::Response;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -130,15 +130,22 @@ pub async fn rename_tab(
 
 #[tauri::command]
 pub async fn set_annotations(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     annotations: Vec<Annotation>,
 ) -> Result<TabDetail, String> {
-    let mut store = state.sessions.lock().unwrap();
-    let tab = store.get_mut(&id).map_err(|e| e.to_string())?;
-    tab.annotations = annotations;
-    tab.dirty = true;
-    store.tab_detail(&id).map_err(|e| e.to_string())
+    let detail = {
+        let mut store = state.sessions.lock().unwrap();
+        let tab = store.get_mut(&id).map_err(|e| e.to_string())?;
+        tab.push_undo();
+        tab.annotations = annotations;
+        tab.revision += 1;
+        tab.dirty = true;
+        store.tab_detail(&id).map_err(|e| e.to_string())?
+    };
+    emit_tabs_updated(&app, &state, None);
+    Ok(detail)
 }
 
 #[tauri::command]
@@ -395,6 +402,12 @@ pub async fn pin_tab(
         let tab = store.get(&id).map_err(|e| e.to_string())?;
         (tab.title.clone(), tab.image.width(), tab.image.height())
     };
+    let sf = app
+        .get_webview_window("editor")
+        .or_else(|| app.get_webview_window("main"))
+        .and_then(|win| win.scale_factor().ok())
+        .unwrap_or(1.0);
+    let (base_w, base_h) = compute_pin_base_size(w, h, sf);
     let pin_id = Uuid::new_v4().to_string();
     let pin = PinState {
         pin_id: pin_id.clone(),
@@ -402,6 +415,8 @@ pub async fn pin_tab(
         title: title.clone(),
         width: w,
         height: h,
+        base_width: base_w,
+        base_height: base_h,
         opacity: 1.0,
         scale: 1.0,
         click_through: false,
@@ -409,6 +424,6 @@ pub async fn pin_tab(
         border: true,
     };
     state.pins.lock().unwrap().insert(pin_id.clone(), pin.clone());
-    open_pin_window(&app, &pin_id, w, h, &title).map_err(|e| e.to_string())?;
+    open_pin_window(&app, &pin_id, base_w, base_h, &title).map_err(|e| e.to_string())?;
     Ok(pin)
 }

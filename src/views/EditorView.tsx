@@ -1,12 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
-  Ban,
   Circle,
   ClipboardCopy,
   Columns2,
+  Copy,
   Crop,
   Droplets,
   FileText,
@@ -22,8 +27,8 @@ import {
   MousePointer2,
   Move,
   Pencil,
+  Pentagon,
   Pin,
-  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -32,28 +37,41 @@ import {
   Scissors,
   Search,
   Sparkles,
+  Spline,
   Square,
   Stamp,
   Sun,
   Trash2,
   Type,
   Undo2,
+  Waypoints,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { EditorCanvas, type EditorTool, type ToolDefaults } from "../components/editor/EditorCanvas";
+import {
+  EditorCanvas,
+  FONT_FAMILIES,
+  measureTextBox,
+  type EditorTool,
+  type PolygonPresetMode,
+  type ToolDefaults,
+} from "../components/editor/EditorCanvas";
 import { formatBytes, hexToRgba, loadImageFromUrl, tackApi } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
+import { useTheme } from "../lib/theme";
 import type {
   Annotation,
+  ArrowShaftStyle,
   ImageFormat,
+  LineCapShape,
   OcrResult,
   Orientation,
   PdfPageSize,
   Rect,
   SeamStyle,
   TabSummary,
+  TextAlign,
   WatermarkAnchor,
 } from "../lib/types";
 
@@ -62,8 +80,11 @@ const TOOLS: { id: EditorTool; label: string; icon: React.ReactNode }[] = [
   { id: "pan", label: "Pan Canvas", icon: <Hand size={16} /> },
   { id: "arrow", label: "Arrow", icon: <ArrowUpRight size={16} /> },
   { id: "line", label: "Line", icon: <Minus size={16} /> },
+  { id: "curve", label: "Curve", icon: <Spline size={15} /> },
+  { id: "polyline", label: "Polyline", icon: <Waypoints size={15} /> },
   { id: "rect", label: "Rectangle", icon: <Square size={15} /> },
   { id: "ellipse", label: "Ellipse", icon: <Circle size={15} /> },
+  { id: "polygon", label: "Polygon", icon: <Pentagon size={15} /> },
   { id: "freehand", label: "Freehand Pen", icon: <Pencil size={15} /> },
   { id: "highlighter", label: "Highlighter", icon: <Highlighter size={15} /> },
   { id: "text", label: "Text", icon: <Type size={15} /> },
@@ -81,15 +102,20 @@ const TOOLS: { id: EditorTool; label: string; icon: React.ReactNode }[] = [
 type InspectorTab = "effects" | "adjust" | "transform" | "combine" | "ocr";
 
 export function EditorView() {
-  const { t } = useI18n();
+  const { t, isZh } = useI18n();
+  const { isLight } = useTheme();
   const [tabs, setTabs] = useState<TabSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [, setImgUrl] = useState<string | null>(null);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const annotationsRef = useRef<Annotation[]>(annotations);
+  annotationsRef.current = annotations;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tool, setTool] = useState<EditorTool>("arrow");
   const [zoom, setZoom] = useState(1);
+  const viewportRef = useRef({ w: 920, h: 680 });
+  const loadedTabRef = useRef<string | null>(null);
   const [cropRect, setCropRect] = useState<Rect | null>(null);
   const [cutoutRange, setCutoutRange] = useState<{ start: number; end: number } | null>(null);
   const [cursorInfo, setCursorInfo] = useState("—");
@@ -97,6 +123,8 @@ export function EditorView() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("effects");
   const [showInspector, setShowInspector] = useState(true);
   const [showExport, setShowExport] = useState(false);
+
+  const [editTextRequest, setEditTextRequest] = useState<{ id: string; nonce: number } | null>(null);
 
   const [defaults, setDefaults] = useState<ToolDefaults>({
     strokeHex: "#ef4444",
@@ -107,13 +135,39 @@ export function EditorView() {
     dashStyle: "solid",
     arrowHead: "filled",
     doubleArrow: false,
+    arrowShaftStyle: "uniform",
+    arrowStartCap: null,
+    arrowEndCap: null,
+    lineStartCap: "none",
+    lineEndCap: "none",
+    curveStartCap: "none",
+    curveEndCap: "none",
+    polylineStartCap: "none",
+    polylineEndCap: "none",
+    polygonMode: "free",
+    polygonSides: 6,
+    cornerRadius: 4,
+    shadow: false,
     fontSize: 18,
+    fontFamily: "Microsoft YaHei",
+    fontBold: false,
+    fontItalic: false,
+    fontUnderline: false,
+    fontStrikethrough: false,
+    textAlign: "left",
+    useTextOutline: false,
+    textOutlineHex: "#ffffff",
+    textOutlineWidth: 2,
+    textBgBox: false,
     blurRadius: 8,
     pixelSize: 12,
     stepNext: 1,
     stepShape: "circle",
     stampId: "approved",
     spotlightShape: "rect",
+    spotlightDim: 0.55,
+    magnifierZoom: 2.2,
+    magnifierConnector: true,
     cutoutOrientation: "horizontal",
     cutoutSeam: "zigzag",
   });
@@ -162,7 +216,18 @@ export function EditorView() {
     setTimeout(() => setStatusMsg((cur) => (cur === msg ? null : cur)), 2600);
   };
 
-  const loadTab = async (id: string) => {
+  const computeFitZoom = useCallback((image: HTMLImageElement) => {
+    const availW = Math.max(200, viewportRef.current.w - 48);
+    const availH = Math.max(200, viewportRef.current.h - 48);
+    const fit = Math.min(1, availW / image.naturalWidth, availH / image.naturalHeight);
+    return Math.max(0.15, Math.min(1, fit));
+  }, []);
+
+  const handleViewportSize = useCallback((w: number, h: number) => {
+    viewportRef.current = { w, h };
+  }, []);
+
+  const loadTab = async (id: string, preserveZoom = false) => {
     const detail = await tackApi.getTabDetail(id);
     const url = await tackApi.getCapturePngUrl(id, false);
     const loaded = await loadImageFromUrl(url);
@@ -177,6 +242,10 @@ export function EditorView() {
     setSelectedId(null);
     setCropRect(null);
     setCutoutRange(null);
+    if (!preserveZoom || loadedTabRef.current !== id) {
+      setZoom(computeFitZoom(loaded));
+      loadedTabRef.current = id;
+    }
   };
 
   useEffect(() => {
@@ -189,6 +258,16 @@ export function EditorView() {
       }
     });
     tackApi.ocrListLanguages().then(setOcrLangs).catch(() => {});
+    tackApi
+      .takePendingOcrResult()
+      .then((res) => {
+        if (res) {
+          setOcrResult(res);
+          setInspectorTab("ocr");
+          setShowInspector(true);
+        }
+      })
+      .catch(() => {});
 
     const unsubs: (() => void)[] = [];
     listen<TabSummary[]>("tack://tabs-updated", (e) => {
@@ -207,14 +286,21 @@ export function EditorView() {
   }, []);
 
   const syncAnnotations = async (next: Annotation[]) => {
+    annotationsRef.current = next;
     setAnnotations(next);
     if (activeId) {
       await tackApi.setAnnotations(activeId, next);
     }
   };
 
+  const commitCurrentAnnotations = () => {
+    if (activeId) {
+      tackApi.setAnnotations(activeId, annotationsRef.current);
+    }
+  };
+
   const handleAddAnnotation = (ann: Annotation) => {
-    syncAnnotations([...annotations, ann]);
+    syncAnnotations([...annotationsRef.current, ann]);
     setSelectedId(ann.id);
   };
 
@@ -223,33 +309,87 @@ export function EditorView() {
     patch: (a: Annotation) => Annotation,
     commit = false
   ) => {
-    setAnnotations((prev) => {
-      const next = prev.map((a) => (a.id === id ? patch(a) : a));
-      if (commit && activeId) {
-        tackApi.setAnnotations(activeId, next);
-      }
-      return next;
-    });
+    const next = annotationsRef.current.map((a) => (a.id === id ? patch(a) : a));
+    annotationsRef.current = next;
+    setAnnotations(next);
+    if (commit && activeId) {
+      tackApi.setAnnotations(activeId, next);
+    }
+  };
+
+  const updateStyle = (
+    patchDefault: Partial<ToolDefaults>,
+    patchAnn?: (a: Annotation) => Annotation,
+    commit = true
+  ) => {
+    setDefaults((d) => ({ ...d, ...patchDefault }));
+    if (selectedId && patchAnn) {
+      handleUpdateAnnotation(selectedId, patchAnn, commit);
+    }
+  };
+
+  const duplicateSelected = () => {
+    const sel = annotationsRef.current.find((a) => a.id === selectedId);
+    if (!sel) return;
+    const copy: Annotation = {
+      ...structuredClone(sel),
+      id: crypto.randomUUID(),
+      z_index: annotationsRef.current.length,
+    };
+    const k = copy.kind;
+    if (k.type === "line") {
+      k.x1 += 18; k.y1 += 18; k.x2 += 18; k.y2 += 18;
+    } else if (k.type === "arrow") {
+      k.x1 += 18; k.y1 += 18; k.x2 += 18; k.y2 += 18;
+      if (k.cx !== null) k.cx += 18;
+      if (k.cy !== null) k.cy += 18;
+    } else if (k.type === "curve") {
+      k.x1 += 18; k.y1 += 18; k.cx1 += 18; k.cy1 += 18;
+      k.cx2 += 18; k.cy2 += 18; k.x2 += 18; k.y2 += 18;
+    } else if (k.type === "callout") {
+      k.x += 18; k.y += 18; k.tail_x += 18; k.tail_y += 18;
+    } else if (k.type === "freehand" || k.type === "highlighter" || k.type === "polyline" || k.type === "polygon") {
+      k.points = k.points.map((p) => ({ x: p.x + 18, y: p.y + 18 }));
+    } else if (k.type === "magnifier") {
+      k.src_x += 18; k.src_y += 18; k.dst_x += 18; k.dst_y += 18;
+    } else {
+      k.x += 18; k.y += 18;
+    }
+    syncAnnotations([...annotationsRef.current, copy]);
+    setSelectedId(copy.id);
+  };
+
+  const reorderSelected = (dir: "front" | "back") => {
+    if (!selectedId) return;
+    const cur = annotationsRef.current;
+    const target = cur.find((a) => a.id === selectedId);
+    if (!target) return;
+    const rest = cur.filter((a) => a.id !== selectedId);
+    const next = (dir === "front" ? [...rest, target] : [target, ...rest]).map((a, idx) => ({
+      ...a,
+      z_index: idx,
+    }));
+    syncAnnotations(next);
   };
 
   const deleteSelected = () => {
     if (!selectedId) return;
-    syncAnnotations(annotations.filter((a) => a.id !== selectedId));
+    syncAnnotations(annotationsRef.current.filter((a) => a.id !== selectedId));
     setSelectedId(null);
   };
 
   const applyTransform = async (op: Parameters<typeof tackApi.applyTransform>[1]) => {
     if (!activeId) return;
     await tackApi.applyTransform(activeId, op);
-    await loadTab(activeId);
-    flash("Transform applied");
+    await loadTab(activeId, true);
+    flash(t.editor.transformToast);
   };
 
   const applyEffect = async (effect: Record<string, unknown>, label: string) => {
     if (!activeId) return;
     await tackApi.applyEffect(activeId, effect);
-    await loadTab(activeId);
-    flash(`${label} applied`);
+    await loadTab(activeId, true);
+    flash(`${label} · ${t.common.apply}`);
   };
 
   const applyCrop = async () => {
@@ -279,8 +419,8 @@ export function EditorView() {
       seam_size: 10,
       seam_color: [239, 68, 68, 255],
     });
-    await loadTab(activeId);
-    flash("Cut-out strip removed");
+    await loadTab(activeId, true);
+    flash(t.editor.cutoutToast);
   };
 
   const handleOpenFile = async () => {
@@ -297,11 +437,11 @@ export function EditorView() {
 
   const runOcr = async () => {
     if (!activeId) return;
-    flash("Running OCR...");
+    flash(t.editor.ocrRunning);
     try {
       const res = await tackApi.ocrRecognizeTab(activeId, undefined, ocrLang || undefined);
       setOcrResult(res);
-      flash(`OCR done (${res.language})`);
+      flash(t.editor.ocrDone(res.language));
     } catch (e) {
       flash(String(e));
     }
@@ -310,58 +450,251 @@ export function EditorView() {
   const handleUndo = async () => {
     if (!activeId) return;
     await tackApi.undo(activeId);
-    await loadTab(activeId);
+    await loadTab(activeId, true);
   };
 
   const handleRedo = async () => {
     if (!activeId) return;
     await tackApi.redo(activeId);
-    await loadTab(activeId);
+    await loadTab(activeId, true);
+  };
+
+  const keyStateRef = useRef({
+    activeId,
+    selectedId,
+    handleUndo,
+    handleRedo,
+    deleteSelected,
+    duplicateSelected,
+    loadTab,
+    flash,
+    copiedToast: t.editor.copiedToast,
+    pastedToast: t.editor.pastedToast,
+    flattenedToast: t.editor.flattenedToast,
+  });
+  keyStateRef.current = {
+    activeId,
+    selectedId,
+    handleUndo,
+    handleRedo,
+    deleteSelected,
+    duplicateSelected,
+    loadTab,
+    flash,
+    copiedToast: t.editor.copiedToast,
+    pastedToast: t.editor.pastedToast,
+    flattenedToast: t.editor.flattenedToast,
   };
 
   useEffect(() => {
+    const toolShortcutMap: Record<string, EditorTool> = {
+      v: "select",
+      h: "pan",
+      a: "arrow",
+      l: "line",
+      u: "curve",
+      y: "polyline",
+      r: "rect",
+      o: "ellipse",
+      d: "polygon",
+      p: "freehand",
+      g: "highlighter",
+      t: "text",
+      c: "callout",
+      n: "step_badge",
+      b: "blur",
+      m: "pixelate",
+      k: "crop",
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (document.activeElement?.tagName ?? "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const s = keyStateRef.current;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (mod && key === "z" && !e.shiftKey) {
         e.preventDefault();
-        handleUndo();
+        s.handleUndo();
       } else if ((mod && key === "y") || (mod && e.shiftKey && key === "z")) {
         e.preventDefault();
-        handleRedo();
-      } else if (mod && key === "c" && activeId) {
+        s.handleRedo();
+      } else if (mod && key === "d" && s.selectedId) {
         e.preventDefault();
-        tackApi.copyTabToClipboard(activeId).then(() => flash("Copied to clipboard"));
+        s.duplicateSelected();
+      } else if (mod && e.shiftKey && key === "f" && s.activeId) {
+        e.preventDefault();
+        tackApi.commitAnnotations(s.activeId).then(() => {
+          s.loadTab(s.activeId!, true);
+          s.flash(s.flattenedToast);
+        });
+      } else if (mod && key === "p" && s.activeId) {
+        e.preventDefault();
+        tackApi.pinTab(s.activeId);
+      } else if (mod && key === "c" && s.activeId) {
+        e.preventDefault();
+        tackApi.copyTabToClipboard(s.activeId).then(() => s.flash(s.copiedToast));
       } else if (mod && key === "v") {
         e.preventDefault();
         tackApi
           .captureFromClipboard()
           .then((res) => {
             setActiveId(res.capture_id);
-            loadTab(res.capture_id);
-            flash("Pasted image from clipboard");
+            s.loadTab(res.capture_id);
+            s.flash(s.pastedToast);
           })
-          .catch((err) => flash(String(err)));
-      } else if (mod && key === "s" && activeId) {
+          .catch((err) => s.flash(String(err)));
+      } else if (mod && key === "s" && s.activeId) {
         e.preventDefault();
         setShowExport(true);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+      } else if ((e.key === "Delete" || e.key === "Backspace") && s.selectedId) {
         e.preventDefault();
-        deleteSelected();
+        s.deleteSelected();
+      } else if (e.key === "Escape") {
+        setSelectedId(null);
+      } else if (!mod && !e.altKey && toolShortcutMap[key]) {
+        const nextTool = toolShortcutMap[key];
+        setTool(nextTool);
+        if (nextTool !== "select") setSelectedId(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   const activeTab = tabs.find((t) => t.id === activeId);
+  const inputCls = isLight
+    ? "border-[var(--tack-border)] bg-white text-[var(--tack-text)]"
+    : "border-slate-600 bg-slate-900 text-slate-100";
+
+  const selectedAnn = annotations.find((a) => a.id === selectedId) ?? null;
+  const effectiveKind = selectedAnn ? selectedAnn.kind.type : tool;
+
+  const toHex = (c: [number, number, number, number]) =>
+    `#${[c[0], c[1], c[2]].map((n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0")).join("")}`;
+
+  const activeStrokeHex = selectedAnn ? toHex(selectedAnn.stroke_color) : defaults.strokeHex;
+  const activeUseFill = selectedAnn ? selectedAnn.fill_color !== null : defaults.useFill;
+  const activeFillHex = selectedAnn?.fill_color ? toHex(selectedAnn.fill_color) : defaults.fillHex;
+  const activeStrokeWidth = selectedAnn ? selectedAnn.stroke_width : defaults.strokeWidth;
+  const activeOpacity = selectedAnn ? selectedAnn.opacity : defaults.opacity;
+  const activeDash = selectedAnn ? selectedAnn.dash_style : defaults.dashStyle;
+  const activeShadow = selectedAnn ? selectedAnn.shadow : defaults.shadow;
+  const activeRotation = selectedAnn ? Math.round(selectedAnn.rotation ?? 0) : 0;
+  const activeFontSize = selectedAnn ? selectedAnn.font_size : defaults.fontSize;
+  const activeFontFamily = selectedAnn ? selectedAnn.font_family ?? "Microsoft YaHei" : defaults.fontFamily;
+  const activeBold = selectedAnn ? selectedAnn.font_bold : defaults.fontBold;
+  const activeItalic = selectedAnn ? selectedAnn.font_italic : defaults.fontItalic;
+  const activeUnderline = selectedAnn ? !!selectedAnn.font_underline : defaults.fontUnderline;
+  const activeStrikethrough = selectedAnn ? !!selectedAnn.font_strikethrough : defaults.fontStrikethrough;
+  const activeTextAlign: TextAlign = selectedAnn ? selectedAnn.text_align ?? "left" : defaults.textAlign;
+  const activeUseOutline = selectedAnn
+    ? selectedAnn.text_outline_color !== null &&
+      selectedAnn.text_outline_color !== undefined &&
+      (selectedAnn.text_outline_width ?? 0) > 0.2
+    : defaults.useTextOutline;
+  const activeOutlineHex = selectedAnn?.text_outline_color
+    ? toHex(selectedAnn.text_outline_color)
+    : defaults.textOutlineHex;
+  const activeOutlineWidth = selectedAnn?.text_outline_width
+    ? Math.max(1, Math.round(selectedAnn.text_outline_width))
+    : defaults.textOutlineWidth;
+  const refitTextBounds = (a: Annotation): Annotation => {
+    if (a.kind.type !== "text" && a.kind.type !== "callout") return a;
+    const { estW, estH } = measureTextBox(
+      a.kind.text,
+      a.font_size,
+      a.font_bold,
+      a.font_italic,
+      a.font_family
+    );
+    return {
+      ...a,
+      kind: { ...a.kind, w: Math.max(a.kind.w, estW), h: Math.max(a.kind.h, estH) },
+    };
+  };
+  const activeCornerRadius =
+    selectedAnn?.kind.type === "rect" ? Math.round(selectedAnn.kind.corner_radius) : defaults.cornerRadius;
+  const activeArrowHead =
+    selectedAnn?.kind.type === "arrow" ? selectedAnn.kind.head_style : defaults.arrowHead;
+  const activeDoubleArrow =
+    selectedAnn?.kind.type === "arrow" ? selectedAnn.kind.double_headed : defaults.doubleArrow;
+  const activeArrowShaft: ArrowShaftStyle =
+    selectedAnn?.kind.type === "arrow"
+      ? selectedAnn.kind.shaft_style ?? "uniform"
+      : defaults.arrowShaftStyle;
+  const headToCap = (hs: "filled" | "open" | "tapered"): LineCapShape =>
+    hs === "open" ? "arrow_open" : hs === "tapered" ? "arrow_triangle" : "arrow_filled";
+  const activeArrowEndCap: LineCapShape =
+    selectedAnn?.kind.type === "arrow"
+      ? selectedAnn.kind.end_cap ?? headToCap(selectedAnn.kind.head_style)
+      : defaults.arrowEndCap ?? headToCap(defaults.arrowHead);
+  const activeArrowStartCap: LineCapShape =
+    selectedAnn?.kind.type === "arrow"
+      ? selectedAnn.kind.start_cap ?? (selectedAnn.kind.double_headed ? activeArrowEndCap : "none")
+      : defaults.arrowStartCap ?? (defaults.doubleArrow ? activeArrowEndCap : "none");
+  const activeLineStartCap: LineCapShape =
+    selectedAnn?.kind.type === "line" ? selectedAnn.kind.start_cap ?? "none" : defaults.lineStartCap;
+  const activeLineEndCap: LineCapShape =
+    selectedAnn?.kind.type === "line" ? selectedAnn.kind.end_cap ?? "none" : defaults.lineEndCap;
+  const activeCurveStartCap: LineCapShape =
+    selectedAnn?.kind.type === "curve" ? selectedAnn.kind.start_cap ?? "none" : defaults.curveStartCap;
+  const activeCurveEndCap: LineCapShape =
+    selectedAnn?.kind.type === "curve" ? selectedAnn.kind.end_cap ?? "none" : defaults.curveEndCap;
+  const activePolylineStartCap: LineCapShape =
+    selectedAnn?.kind.type === "polyline"
+      ? selectedAnn.kind.start_cap ?? "none"
+      : defaults.polylineStartCap;
+  const activePolylineEndCap: LineCapShape =
+    selectedAnn?.kind.type === "polyline"
+      ? selectedAnn.kind.end_cap ?? "none"
+      : defaults.polylineEndCap;
+  const capOptions: [LineCapShape, string][] = [
+    ["none", t.editor.capNone],
+    ["arrow_filled", t.editor.capArrowFilled],
+    ["arrow_open", t.editor.capArrowOpen],
+    ["arrow_triangle", t.editor.capArrowTriangle],
+    ["bar", t.editor.capBar],
+    ["dot", t.editor.capDot],
+    ["circle", t.editor.capCircle],
+    ["diamond", t.editor.capDiamond],
+  ];
+  const activeTextBgBox =
+    selectedAnn?.kind.type === "text" ? selectedAnn.kind.bg_box : defaults.textBgBox;
+  const activeBlurRadius =
+    selectedAnn?.kind.type === "blur" ? selectedAnn.kind.radius : defaults.blurRadius;
+  const activePixelSize =
+    selectedAnn?.kind.type === "pixelate" ? selectedAnn.kind.block_size : defaults.pixelSize;
+  const activeMagZoom =
+    selectedAnn?.kind.type === "magnifier" ? selectedAnn.kind.zoom : defaults.magnifierZoom;
+  const activeMagConn =
+    selectedAnn?.kind.type === "magnifier" ? selectedAnn.kind.show_connector : defaults.magnifierConnector;
+  const activeSpotShape =
+    selectedAnn?.kind.type === "spotlight" ? selectedAnn.kind.shape : defaults.spotlightShape;
+  const activeSpotDim =
+    selectedAnn?.kind.type === "spotlight" ? selectedAnn.kind.dim_opacity : defaults.spotlightDim;
+  const activeStepShape =
+    selectedAnn?.kind.type === "step_badge" ? selectedAnn.kind.shape : defaults.stepShape;
+  const activeStepRadius =
+    selectedAnn?.kind.type === "step_badge" ? Math.round(selectedAnn.kind.radius) : 16;
+  const activeStampId =
+    selectedAnn?.kind.type === "stamp" ? selectedAnn.kind.stamp_id : defaults.stampId;
+
+  const supportsFill = ["rect", "ellipse", "polygon", "callout", "stamp", "step_badge", "text"].includes(effectiveKind);
+  const supportsDash = ["line", "arrow", "curve", "polyline", "polygon", "rect", "ellipse", "freehand", "callout", "stamp", "text", "magnifier"].includes(effectiveKind);
+  const supportsShadow = !["blur", "pixelate", "spotlight", "crop", "cutout", "pan", "select"].includes(effectiveKind);
+  const toggleBtnCls = (on: boolean) =>
+    `rounded border px-1.5 py-0.5 text-[11px] font-medium transition ${
+      on
+        ? "border-blue-500 bg-blue-600 text-white"
+        : isLight
+        ? "border-[var(--tack-border)] bg-white text-[var(--tack-text)] hover:bg-slate-100"
+        : "border-slate-600 bg-slate-800 text-slate-200 hover:bg-slate-700"
+    }`;
 
   return (
-    <div className="flex h-screen w-screen flex-col bg-[#141822] text-slate-100 overflow-hidden">
+    <div className="flex h-screen w-screen flex-col bg-[var(--tack-bg)] text-[var(--tack-text)] overflow-hidden">
       {/* Top Action Bar */}
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-[#2b3246] bg-[#1a1f2e] px-3 gap-2">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--tack-border)] bg-[var(--tack-panel)] px-3 gap-2">
         <div className="flex items-center gap-1.5">
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-blue-500 to-indigo-600">
             <div className="h-2 w-2 rounded-full bg-amber-300" />
@@ -370,7 +703,7 @@ export function EditorView() {
           <TopBtn icon={<FolderOpen size={14} />} label={t.editor.open} onClick={handleOpenFile} />
           <TopBtn icon={<Undo2 size={14} />} label={t.editor.undo} disabled={!activeTab?.can_undo} onClick={handleUndo} />
           <TopBtn icon={<Redo2 size={14} />} label={t.editor.redo} disabled={!activeTab?.can_redo} onClick={handleRedo} />
-          <div className="mx-1 h-4 w-px bg-slate-700" />
+          <div className="mx-1 h-4 w-px bg-[var(--tack-border)]" />
           <TopBtn
             icon={<ClipboardCopy size={14} />}
             label={t.editor.copy}
@@ -394,7 +727,7 @@ export function EditorView() {
             onClick={async () => {
               if (!activeId) return;
               await tackApi.commitAnnotations(activeId);
-              await loadTab(activeId);
+              await loadTab(activeId, true);
               flash(t.editor.flattenedToast);
             }}
           />
@@ -410,27 +743,42 @@ export function EditorView() {
         <div className="flex items-center gap-1.5 text-xs">
           <button
             onClick={() => setZoom((z) => Math.max(0.1, z / 1.2))}
-            className="rounded p-1 hover:bg-white/10"
+            className={`rounded p-1 ${isLight ? "hover:bg-slate-200/80" : "hover:bg-white/10"}`}
           >
             <ZoomOut size={14} />
           </button>
           <span className="w-12 text-center font-mono text-[11px]">{Math.round(zoom * 100)}%</span>
           <button
             onClick={() => setZoom((z) => Math.min(8, z * 1.2))}
-            className="rounded p-1 hover:bg-white/10"
+            className={`rounded p-1 ${isLight ? "hover:bg-slate-200/80" : "hover:bg-white/10"}`}
           >
             <ZoomIn size={14} />
           </button>
           <button
+            disabled={!img}
+            onClick={() => img && setZoom(computeFitZoom(img))}
+            className={`rounded border border-[var(--tack-border)] px-1.5 py-0.5 text-[10px] disabled:opacity-40 ${
+              isLight ? "hover:bg-slate-200/80" : "hover:bg-white/10"
+            }`}
+          >
+            {t.editor.fit}
+          </button>
+          <button
             onClick={() => setZoom(1)}
-            className="rounded border border-slate-700 px-1.5 py-0.5 text-[10px] hover:bg-white/10"
+            className={`rounded border border-[var(--tack-border)] px-1.5 py-0.5 text-[10px] ${
+              isLight ? "hover:bg-slate-200/80" : "hover:bg-white/10"
+            }`}
           >
             100%
           </button>
           <button
             onClick={() => setShowInspector((v) => !v)}
             className={`ml-1 rounded border px-2 py-0.5 text-[11px] ${
-              showInspector ? "border-blue-500/60 bg-blue-500/20 text-blue-300" : "border-slate-700 text-slate-300"
+              showInspector
+                ? isLight
+                  ? "border-blue-500/50 bg-blue-500/15 text-blue-600"
+                  : "border-blue-500/60 bg-blue-500/20 text-blue-300"
+                : "border-[var(--tack-border)] text-[var(--tack-muted)]"
             }`}
           >
             {t.editor.inspector}
@@ -439,26 +787,30 @@ export function EditorView() {
       </div>
 
       {/* Multi-Tab Strip */}
-      <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-[#252b3c] bg-[#161a26] px-2">
-        {tabs.map((t) => (
+      <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--tack-border)] bg-[var(--tack-bg)] px-2">
+        {tabs.map((tabItem) => (
           <div
-            key={t.id}
+            key={tabItem.id}
             onClick={() => {
-              setActiveId(t.id);
-              loadTab(t.id);
+              setActiveId(tabItem.id);
+              loadTab(tabItem.id);
             }}
             className={`group flex h-6 max-w-[200px] cursor-pointer items-center gap-1.5 rounded-md px-2 text-[11px] transition ${
-              t.id === activeId
-                ? "bg-[#252d43] text-white border border-blue-500/50"
+              tabItem.id === activeId
+                ? isLight
+                  ? "bg-white text-slate-900 border border-blue-500/50 shadow-sm"
+                  : "bg-[#252d43] text-white border border-blue-500/50"
+                : isLight
+                ? "text-[var(--tack-muted)] hover:bg-slate-200/70 hover:text-[var(--tack-text)]"
                 : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
             }`}
           >
-            <span className="truncate">{t.title}</span>
+            <span className="truncate">{tabItem.title}</span>
             <button
               onClick={async (e) => {
                 e.stopPropagation();
-                const next = await tackApi.closeTab(t.id);
-                if (t.id === activeId) {
+                const next = await tackApi.closeTab(tabItem.id);
+                if (tabItem.id === activeId) {
                   setActiveId(next);
                   if (next) loadTab(next);
                   else {
@@ -474,89 +826,1183 @@ export function EditorView() {
           </div>
         ))}
         {tabs.length === 0 && (
-          <span className="px-2 text-[11px] text-slate-500">{t.editor.noTabs}</span>
+          <span className="px-2 text-[11px] text-[var(--tack-muted)]">{t.editor.noTabs}</span>
         )}
       </div>
 
       {/* Contextual Tool Property Bar */}
-      <div className="flex h-9 shrink-0 items-center gap-3 overflow-x-auto border-b border-[#252b3c] bg-[#1c2233] px-3 text-[11px]">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-[var(--tack-border)] bg-[var(--tack-panel-2)] px-3 py-1.5 text-[11px]">
         <label className="flex items-center gap-1.5">
-          <span className="text-slate-400">{t.editor.stroke}</span>
+          <span className="text-[var(--tack-muted)]">{t.editor.stroke}</span>
           <input
             type="color"
-            value={defaults.strokeHex}
-            onChange={(e) => setDefaults({ ...defaults, strokeHex: e.target.value })}
-            className="h-5 w-6 cursor-pointer rounded border border-slate-600 bg-transparent"
+            value={activeStrokeHex}
+            onChange={(e) => {
+              const hex = e.target.value;
+              updateStyle(
+                { strokeHex: hex },
+                (a) => ({ ...a, stroke_color: hexToRgba(hex, a.stroke_color[3] || 255) }),
+                true
+              );
+            }}
+            className="h-5 w-6 cursor-pointer rounded border border-[var(--tack-border)] bg-transparent"
           />
         </label>
-        <label className="flex items-center gap-1.5">
-          <input
-            type="checkbox"
-            checked={defaults.useFill}
-            onChange={(e) => setDefaults({ ...defaults, useFill: e.target.checked })}
-            className="accent-blue-500"
-          />
-          <span className="text-slate-400">{t.editor.fill}</span>
-          <input
-            type="color"
-            value={defaults.fillHex}
-            onChange={(e) => setDefaults({ ...defaults, fillHex: e.target.value })}
-            className="h-5 w-6 cursor-pointer rounded border border-slate-600 bg-transparent"
-          />
-        </label>
-        <label className="flex items-center gap-1.5">
-          <span className="text-slate-400">{t.editor.width}</span>
+
+        {supportsFill && (
+          <div className="flex items-center gap-1">
+            <button
+              title={activeUseFill ? t.editor.filled : t.editor.hollow}
+              onClick={() => {
+                const nextUse = !activeUseFill;
+                updateStyle(
+                  { useFill: nextUse },
+                  (a) => ({
+                    ...a,
+                    fill_color: nextUse
+                      ? hexToRgba(activeFillHex, a.kind.type === "callout" ? 240 : 200)
+                      : null,
+                  }),
+                  true
+                );
+              }}
+              className={toggleBtnCls(activeUseFill)}
+            >
+              {activeUseFill ? t.editor.filled : t.editor.hollow}
+            </button>
+            <input
+              type="color"
+              value={activeFillHex}
+              onChange={(e) => {
+                const hex = e.target.value;
+                updateStyle(
+                  { fillHex: hex, useFill: true },
+                  (a) => ({
+                    ...a,
+                    fill_color: hexToRgba(hex, a.kind.type === "callout" ? 240 : 200),
+                  }),
+                  true
+                );
+              }}
+              className={`h-5 w-6 cursor-pointer rounded border border-[var(--tack-border)] bg-transparent ${
+                activeUseFill ? "" : "opacity-50"
+              }`}
+            />
+          </div>
+        )}
+
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--tack-muted)]">{t.editor.width}</span>
           <input
             type="range"
-            min={1}
+            min={0}
             max={24}
-            value={defaults.strokeWidth}
-            onChange={(e) => setDefaults({ ...defaults, strokeWidth: Number(e.target.value) })}
-            className="w-20 accent-blue-500"
+            step={1}
+            value={activeStrokeWidth}
+            onChange={(e) => {
+              const w = Number(e.target.value);
+              updateStyle({ strokeWidth: w }, (a) => ({ ...a, stroke_width: w }), false);
+            }}
+            onMouseUp={commitCurrentAnnotations}
+            onPointerUp={commitCurrentAnnotations}
+            onKeyUp={commitCurrentAnnotations}
+            className="w-16 accent-blue-500"
           />
-          <span className="w-5 font-mono">{defaults.strokeWidth}</span>
+          <span className="w-4 font-mono text-[10px]">{activeStrokeWidth}</span>
         </label>
-        <label className="flex items-center gap-1.5">
-          <span className="text-slate-400">{t.editor.dash}</span>
-          <select
-            value={defaults.dashStyle}
-            onChange={(e) => setDefaults({ ...defaults, dashStyle: e.target.value as ToolDefaults["dashStyle"] })}
-            className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5"
+
+        {supportsDash && (
+          <label className="flex items-center gap-1">
+            <span className="text-[var(--tack-muted)]">{t.editor.dash}</span>
+            <select
+              value={activeDash}
+              onChange={(e) => {
+                const dash = e.target.value as ToolDefaults["dashStyle"];
+                updateStyle({ dashStyle: dash }, (a) => ({ ...a, dash_style: dash }), true);
+              }}
+              className={`rounded border px-1.5 py-0.5 ${inputCls}`}
+            >
+              <option value="solid">{t.editor.dashSolid}</option>
+              <option value="dashed">{t.editor.dashDashed}</option>
+              <option value="dotted">{t.editor.dashDotted}</option>
+            </select>
+          </label>
+        )}
+
+        <label className="flex items-center gap-1">
+          <span className="text-[var(--tack-muted)]">{t.editor.opacity}</span>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            step={5}
+            value={Math.round(activeOpacity * 100)}
+            onChange={(e) => {
+              const op = Number(e.target.value) / 100;
+              updateStyle({ opacity: op }, (a) => ({ ...a, opacity: op }), false);
+            }}
+            onMouseUp={commitCurrentAnnotations}
+            onPointerUp={commitCurrentAnnotations}
+            onKeyUp={commitCurrentAnnotations}
+            className="w-16 accent-blue-500"
+          />
+          <span className="w-7 font-mono text-[10px]">{Math.round(activeOpacity * 100)}%</span>
+        </label>
+
+        {supportsShadow && (
+          <button
+            onClick={() => {
+              const nextSh = !activeShadow;
+              updateStyle({ shadow: nextSh }, (a) => ({ ...a, shadow: nextSh }), true);
+            }}
+            className={toggleBtnCls(activeShadow)}
           >
-            <option value="solid">{t.editor.dashSolid}</option>
-            <option value="dashed">{t.editor.dashDashed}</option>
-            <option value="dotted">{t.editor.dashDotted}</option>
-          </select>
-        </label>
-        {tool === "text" || tool === "callout" ? (
-          <label className="flex items-center gap-1.5">
-            <span className="text-slate-400">{t.editor.font}</span>
+            {t.editor.shadow}
+          </button>
+        )}
+
+        {selectedAnn && selectedAnn.kind.type !== "magnifier" && (
+          <div className="flex items-center gap-1">
+            <span className="text-[var(--tack-muted)]">{t.editor.rotation}</span>
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={activeRotation}
+              onChange={(e) => {
+                const deg = Number(e.target.value);
+                handleUpdateAnnotation(selectedAnn.id, (a) => ({ ...a, rotation: deg }), false);
+              }}
+              onMouseUp={commitCurrentAnnotations}
+              onPointerUp={commitCurrentAnnotations}
+              onKeyUp={commitCurrentAnnotations}
+              className="w-16 accent-sky-500"
+            />
             <input
               type="number"
-              min={8}
-              max={96}
-              value={defaults.fontSize}
-              onChange={(e) => setDefaults({ ...defaults, fontSize: Number(e.target.value) })}
-              className="w-12 rounded border border-slate-600 bg-slate-800 px-1 py-0.5"
+              min={-180}
+              max={180}
+              value={activeRotation}
+              onChange={(e) => {
+                const deg = Math.max(-180, Math.min(180, Number(e.target.value) || 0));
+                handleUpdateAnnotation(selectedAnn.id, (a) => ({ ...a, rotation: deg }), true);
+              }}
+              className={`w-12 rounded border px-1 py-0.5 font-mono text-[10px] ${inputCls}`}
             />
-          </label>
-        ) : null}
-        {tool === "step_badge" && (
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400">{t.editor.nextStep} #{defaults.stepNext}</span>
             <button
-              onClick={() => setDefaults({ ...defaults, stepNext: 1 })}
-              className="rounded border border-slate-600 px-1.5 py-0.5 hover:bg-white/10"
+              onClick={() =>
+                handleUpdateAnnotation(selectedAnn.id, (a) => ({ ...a, rotation: 0 }), true)
+              }
+              className={`rounded border px-1 py-0.5 text-[10px] ${inputCls}`}
             >
-              {t.editor.resetStep}
+              {t.editor.resetRotation}
             </button>
           </div>
         )}
-        {tool === "stamp" && (
+
+        {effectiveKind === "rect" && (
+          <label className="flex items-center gap-1">
+            <span className="text-[var(--tack-muted)]">{t.editor.cornerRadius}</span>
+            <input
+              type="number"
+              min={0}
+              max={64}
+              value={activeCornerRadius}
+              onChange={(e) => {
+                const cr = Math.max(0, Math.min(64, Number(e.target.value) || 0));
+                updateStyle(
+                  { cornerRadius: cr },
+                  (a) => (a.kind.type === "rect" ? { ...a, kind: { ...a.kind, corner_radius: cr } } : a),
+                  true
+                );
+              }}
+              className={`w-11 rounded border px-1 py-0.5 font-mono text-[10px] ${inputCls}`}
+            />
+          </label>
+        )}
+
+        {effectiveKind === "arrow" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  ["→", "uniform", "none", "arrow_filled", "filled", false],
+                  ["↔", "uniform", "arrow_filled", "arrow_filled", "filled", true],
+                  ["▷", "uniform", "none", "arrow_triangle", "tapered", false],
+                  [t.editor.shaftWideHead, "taper_wide_head", "none", "arrow_filled", "filled", false],
+                  [t.editor.shaftWideTail, "taper_wide_tail", "none", "arrow_triangle", "tapered", false],
+                  ["●→", "uniform", "dot", "arrow_filled", "filled", false],
+                  ["|—|", "uniform", "bar", "bar", "filled", false],
+                ] as [string, ArrowShaftStyle, LineCapShape, LineCapShape, "filled" | "open" | "tapered", boolean][]
+              ).map(([label, shaft, sc, ec, hs, dbl]) => {
+                const isAct = activeArrowShaft === shaft && activeArrowStartCap === sc && activeArrowEndCap === ec;
+                return (
+                  <button
+                    key={label}
+                    onClick={() =>
+                      updateStyle(
+                        {
+                          arrowShaftStyle: shaft,
+                          arrowStartCap: sc,
+                          arrowEndCap: ec,
+                          arrowHead: hs,
+                          doubleArrow: dbl,
+                        },
+                        (a) =>
+                          a.kind.type === "arrow"
+                            ? {
+                                ...a,
+                                kind: {
+                                  ...a.kind,
+                                  shaft_style: shaft,
+                                  start_cap: sc,
+                                  end_cap: ec,
+                                  head_style: hs,
+                                  double_headed: dbl,
+                                },
+                              }
+                            : a,
+                        true
+                      )
+                    }
+                    className={toggleBtnCls(isAct)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.shaftStyle}</span>
+              <select
+                value={activeArrowShaft}
+                onChange={(e) => {
+                  const sh = e.target.value as ArrowShaftStyle;
+                  updateStyle(
+                    { arrowShaftStyle: sh },
+                    (a) => (a.kind.type === "arrow" ? { ...a, kind: { ...a.kind, shaft_style: sh } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                <option value="uniform">{t.editor.shaftUniform}</option>
+                <option value="taper_wide_head">{t.editor.shaftWideHead}</option>
+                <option value="taper_wide_tail">{t.editor.shaftWideTail}</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.startCap}</span>
+              <select
+                value={activeArrowStartCap}
+                onChange={(e) => {
+                  const sc = e.target.value as LineCapShape;
+                  updateStyle(
+                    { arrowStartCap: sc, doubleArrow: sc !== "none" && sc === activeArrowEndCap },
+                    (a) =>
+                      a.kind.type === "arrow"
+                        ? {
+                            ...a,
+                            kind: {
+                              ...a.kind,
+                              start_cap: sc,
+                              double_headed: sc !== "none" && sc === activeArrowEndCap,
+                            },
+                          }
+                        : a,
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.endCap}</span>
+              <select
+                value={activeArrowEndCap}
+                onChange={(e) => {
+                  const ec = e.target.value as LineCapShape;
+                  const hs: "filled" | "open" | "tapered" =
+                    ec === "arrow_open" ? "open" : ec === "arrow_triangle" ? "tapered" : "filled";
+                  updateStyle(
+                    { arrowEndCap: ec, arrowHead: hs },
+                    (a) =>
+                      a.kind.type === "arrow"
+                        ? { ...a, kind: { ...a.kind, end_cap: ec, head_style: hs } }
+                        : a,
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.arrowHead}</span>
+              <select
+                value={activeArrowHead}
+                onChange={(e) => {
+                  const hs = e.target.value as ToolDefaults["arrowHead"];
+                  const ec = headToCap(hs);
+                  updateStyle(
+                    { arrowHead: hs, arrowEndCap: ec, ...(activeDoubleArrow ? { arrowStartCap: ec } : {}) },
+                    (a) =>
+                      a.kind.type === "arrow"
+                        ? {
+                            ...a,
+                            kind: {
+                              ...a.kind,
+                              head_style: hs,
+                              end_cap: ec,
+                              ...(a.kind.double_headed ? { start_cap: ec } : {}),
+                            },
+                          }
+                        : a,
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                <option value="filled">{t.editor.arrowFilled}</option>
+                <option value="open">{t.editor.arrowOpen}</option>
+                <option value="tapered">{t.editor.arrowTapered}</option>
+              </select>
+            </label>
+            <button
+              onClick={() => {
+                const next = !activeDoubleArrow;
+                const sc: LineCapShape = next ? activeArrowEndCap : "none";
+                updateStyle(
+                  { doubleArrow: next, arrowStartCap: sc },
+                  (a) =>
+                    a.kind.type === "arrow"
+                      ? { ...a, kind: { ...a.kind, double_headed: next, start_cap: sc } }
+                      : a,
+                  true
+                );
+              }}
+              className={toggleBtnCls(activeDoubleArrow)}
+            >
+              {t.editor.doubleArrow}
+            </button>
+          </div>
+        )}
+
+        {effectiveKind === "line" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  ["───", "none", "none"],
+                  ["|—|", "bar", "bar"],
+                  ["●—●", "dot", "dot"],
+                  ["○—○", "circle", "circle"],
+                  ["◆—◆", "diamond", "diamond"],
+                  ["◀—▶", "arrow_filled", "arrow_filled"],
+                ] as [string, LineCapShape, LineCapShape][]
+              ).map(([label, sc, ec]) => (
+                <button
+                  key={label}
+                  onClick={() =>
+                    updateStyle(
+                      { lineStartCap: sc, lineEndCap: ec },
+                      (a) =>
+                        a.kind.type === "line"
+                          ? { ...a, kind: { ...a.kind, start_cap: sc, end_cap: ec } }
+                          : a,
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(activeLineStartCap === sc && activeLineEndCap === ec)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.startCap}</span>
+              <select
+                value={activeLineStartCap}
+                onChange={(e) => {
+                  const sc = e.target.value as LineCapShape;
+                  updateStyle(
+                    { lineStartCap: sc },
+                    (a) => (a.kind.type === "line" ? { ...a, kind: { ...a.kind, start_cap: sc } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.endCap}</span>
+              <select
+                value={activeLineEndCap}
+                onChange={(e) => {
+                  const ec = e.target.value as LineCapShape;
+                  updateStyle(
+                    { lineEndCap: ec },
+                    (a) => (a.kind.type === "line" ? { ...a, kind: { ...a.kind, end_cap: ec } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {effectiveKind === "polyline" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  ["───", "none", "none"],
+                  ["──▶", "none", "arrow_filled"],
+                  ["◀─▶", "arrow_filled", "arrow_filled"],
+                  ["●─●", "dot", "dot"],
+                  ["|─|", "bar", "bar"],
+                ] as [string, LineCapShape, LineCapShape][]
+              ).map(([label, sc, ec]) => (
+                <button
+                  key={label}
+                  onClick={() =>
+                    updateStyle(
+                      { polylineStartCap: sc, polylineEndCap: ec },
+                      (a) =>
+                        a.kind.type === "polyline"
+                          ? { ...a, kind: { ...a.kind, start_cap: sc, end_cap: ec } }
+                          : a,
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(activePolylineStartCap === sc && activePolylineEndCap === ec)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.startCap}</span>
+              <select
+                value={activePolylineStartCap}
+                onChange={(e) => {
+                  const sc = e.target.value as LineCapShape;
+                  updateStyle(
+                    { polylineStartCap: sc },
+                    (a) => (a.kind.type === "polyline" ? { ...a, kind: { ...a.kind, start_cap: sc } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.endCap}</span>
+              <select
+                value={activePolylineEndCap}
+                onChange={(e) => {
+                  const ec = e.target.value as LineCapShape;
+                  updateStyle(
+                    { polylineEndCap: ec },
+                    (a) => (a.kind.type === "polyline" ? { ...a, kind: { ...a.kind, end_cap: ec } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {effectiveKind === "polygon" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  [t.editor.polyModeFree, "free", defaults.polygonSides],
+                  [t.editor.polyTriangle, "regular", 3],
+                  [t.editor.polyDiamond, "regular", 4],
+                  [t.editor.polyPentagon, "regular", 5],
+                  [t.editor.polyHexagon, "regular", 6],
+                  [t.editor.polyStar, "star", 5],
+                ] as [string, PolygonPresetMode, number][]
+              ).map(([label, mode, sides]) => {
+                const isAct =
+                  !selectedAnn &&
+                  defaults.polygonMode === mode &&
+                  (mode !== "regular" || defaults.polygonSides === sides);
+                return (
+                  <button
+                    key={label}
+                    onClick={() => {
+                      setTool("polygon");
+                      setSelectedId(null);
+                      setDefaults((d) => ({ ...d, polygonMode: mode, polygonSides: sides }));
+                    }}
+                    className={toggleBtnCls(isAct)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            {defaults.polygonMode === "regular" && (
+              <label className="flex items-center gap-1">
+                <span className="text-[var(--tack-muted)]">{t.editor.polySides}</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={12}
+                  value={defaults.polygonSides}
+                  onChange={(e) => {
+                    const s = Math.max(3, Math.min(12, Number(e.target.value) || 6));
+                    setDefaults((d) => ({ ...d, polygonSides: s }));
+                  }}
+                  className={`w-11 rounded border px-1 py-0.5 font-mono text-[10px] ${inputCls}`}
+                />
+              </label>
+            )}
+          </div>
+        )}
+
+        {effectiveKind === "curve" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  ["～", "none", "none"],
+                  ["↝", "none", "arrow_filled"],
+                  ["↭", "arrow_filled", "arrow_filled"],
+                  ["●～●", "dot", "dot"],
+                  ["|～|", "bar", "bar"],
+                ] as [string, LineCapShape, LineCapShape][]
+              ).map(([label, sc, ec]) => (
+                <button
+                  key={label}
+                  onClick={() =>
+                    updateStyle(
+                      { curveStartCap: sc, curveEndCap: ec },
+                      (a) =>
+                        a.kind.type === "curve"
+                          ? { ...a, kind: { ...a.kind, start_cap: sc, end_cap: ec } }
+                          : a,
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(activeCurveStartCap === sc && activeCurveEndCap === ec)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.startCap}</span>
+              <select
+                value={activeCurveStartCap}
+                onChange={(e) => {
+                  const sc = e.target.value as LineCapShape;
+                  updateStyle(
+                    { curveStartCap: sc },
+                    (a) => (a.kind.type === "curve" ? { ...a, kind: { ...a.kind, start_cap: sc } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.endCap}</span>
+              <select
+                value={activeCurveEndCap}
+                onChange={(e) => {
+                  const ec = e.target.value as LineCapShape;
+                  updateStyle(
+                    { curveEndCap: ec },
+                    (a) => (a.kind.type === "curve" ? { ...a, kind: { ...a.kind, end_cap: ec } } : a),
+                    true
+                  );
+                }}
+                className={`rounded border px-1 py-0.5 ${inputCls}`}
+              >
+                {capOptions.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {(effectiveKind === "text" || effectiveKind === "callout") && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              title={t.editor.fontFamily}
+              value={activeFontFamily}
+              onChange={(e) => {
+                const fam = e.target.value;
+                updateStyle(
+                  { fontFamily: fam },
+                  (a) => refitTextBounds({ ...a, font_family: fam }),
+                  true
+                );
+              }}
+              style={{ fontFamily: FONT_FAMILIES.find((f) => f.value === activeFontFamily)?.css }}
+              className={`max-w-[136px] rounded border px-1.5 py-0.5 text-[11px] ${inputCls}`}
+            >
+              {FONT_FAMILIES.map((f) => (
+                <option key={f.value} value={f.value} style={{ fontFamily: f.css }}>
+                  {isZh ? f.labelZh : f.labelEn}
+                </option>
+              ))}
+            </select>
+            <span className="text-[var(--tack-muted)]">{t.editor.font}</span>
+            <input
+              type="number"
+              list="tack-font-sizes"
+              min={8}
+              max={144}
+              value={activeFontSize}
+              onChange={(e) => {
+                const fs = Math.max(8, Math.min(144, Number(e.target.value) || 18));
+                updateStyle(
+                  { fontSize: fs },
+                  (a) => refitTextBounds({ ...a, font_size: fs }),
+                  true
+                );
+              }}
+              className={`w-12 rounded border px-1 py-0.5 font-mono text-[10px] ${inputCls}`}
+            />
+            <datalist id="tack-font-sizes">
+              {[12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 64, 72].map((sz) => (
+                <option key={sz} value={sz} />
+              ))}
+            </datalist>
+            <div className="flex items-center gap-0.5">
+              <button
+                title={t.editor.bold}
+                onClick={() => {
+                  const next = !activeBold;
+                  updateStyle(
+                    { fontBold: next },
+                    (a) => refitTextBounds({ ...a, font_bold: next }),
+                    true
+                  );
+                }}
+                className={`${toggleBtnCls(activeBold)} font-bold px-1.5`}
+              >
+                B
+              </button>
+              <button
+                title={t.editor.italic}
+                onClick={() => {
+                  const next = !activeItalic;
+                  updateStyle({ fontItalic: next }, (a) => ({ ...a, font_italic: next }), true);
+                }}
+                className={`${toggleBtnCls(activeItalic)} italic px-1.5`}
+              >
+                I
+              </button>
+              <button
+                title={t.editor.underline}
+                onClick={() => {
+                  const next = !activeUnderline;
+                  updateStyle(
+                    { fontUnderline: next },
+                    (a) => ({ ...a, font_underline: next }),
+                    true
+                  );
+                }}
+                className={`${toggleBtnCls(activeUnderline)} underline px-1.5`}
+              >
+                U
+              </button>
+              <button
+                title={t.editor.strikethrough}
+                onClick={() => {
+                  const next = !activeStrikethrough;
+                  updateStyle(
+                    { fontStrikethrough: next },
+                    (a) => ({ ...a, font_strikethrough: next }),
+                    true
+                  );
+                }}
+                className={`${toggleBtnCls(activeStrikethrough)} line-through px-1.5`}
+              >
+                S
+              </button>
+            </div>
+            <div className="flex items-center gap-0.5" title={t.editor.textAlign}>
+              {(
+                [
+                  ["left", t.editor.alignLeft, <AlignLeft key="l" size={12} />],
+                  ["center", t.editor.alignCenter, <AlignCenter key="c" size={12} />],
+                  ["right", t.editor.alignRight, <AlignRight key="r" size={12} />],
+                ] as const
+              ).map(([al, title, icon]) => (
+                <button
+                  key={al}
+                  title={title}
+                  onClick={() =>
+                    updateStyle({ textAlign: al }, (a) => ({ ...a, text_align: al }), true)
+                  }
+                  className={`${toggleBtnCls(activeTextAlign === al)} p-1`}
+                >
+                  {icon}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                title={t.editor.textOutline}
+                onClick={() => {
+                  const next = !activeUseOutline;
+                  updateStyle(
+                    { useTextOutline: next },
+                    (a) => ({
+                      ...a,
+                      text_outline_color: next ? hexToRgba(activeOutlineHex, 255) : null,
+                      text_outline_width: next ? Math.max(1, activeOutlineWidth) : 0,
+                    }),
+                    true
+                  );
+                }}
+                className={toggleBtnCls(activeUseOutline)}
+              >
+                {t.editor.textOutline}
+              </button>
+              <input
+                type="color"
+                value={activeOutlineHex}
+                onChange={(e) => {
+                  const hex = e.target.value;
+                  updateStyle(
+                    { textOutlineHex: hex, useTextOutline: true },
+                    (a) => ({
+                      ...a,
+                      text_outline_color: hexToRgba(hex, 255),
+                      text_outline_width: Math.max(1, activeOutlineWidth),
+                    }),
+                    true
+                  );
+                }}
+                className={`h-5 w-5 cursor-pointer rounded border border-[var(--tack-border)] bg-transparent ${
+                  activeUseOutline ? "" : "opacity-50"
+                }`}
+              />
+              {activeUseOutline && (
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  value={activeOutlineWidth}
+                  onChange={(e) => {
+                    const ow = Math.max(1, Math.min(6, Number(e.target.value) || 2));
+                    updateStyle(
+                      { textOutlineWidth: ow },
+                      (a) => ({ ...a, text_outline_width: ow }),
+                      true
+                    );
+                  }}
+                  className={`w-10 rounded border px-1 py-0.5 font-mono text-[10px] ${inputCls}`}
+                />
+              )}
+            </div>
+            {effectiveKind === "text" && (
+              <>
+                <button
+                  onClick={() => {
+                    const next = !activeTextBgBox;
+                    updateStyle(
+                      { textBgBox: next },
+                      (a) => (a.kind.type === "text" ? { ...a, kind: { ...a.kind, bg_box: next } } : a),
+                      true
+                    );
+                  }}
+                  className={toggleBtnCls(activeTextBgBox)}
+                >
+                  {t.editor.bgBox}
+                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    onClick={() =>
+                      updateStyle(
+                        { textBgBox: false, useTextOutline: false, shadow: false },
+                        (a) =>
+                          a.kind.type === "text"
+                            ? {
+                                ...a,
+                                text_outline_color: null,
+                                text_outline_width: 0,
+                                shadow: false,
+                                kind: { ...a.kind, bg_box: false },
+                              }
+                            : a,
+                        true
+                      )
+                    }
+                    className={toggleBtnCls(!activeTextBgBox && !activeUseOutline)}
+                  >
+                    {t.editor.textPresetPlain}
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateStyle(
+                        {
+                          fontBold: true,
+                          useTextOutline: true,
+                          textOutlineHex: "#ffffff",
+                          textOutlineWidth: 3,
+                          textBgBox: false,
+                          shadow: true,
+                        },
+                        (a) =>
+                          a.kind.type === "text"
+                            ? refitTextBounds({
+                                ...a,
+                                font_bold: true,
+                                text_outline_color: [255, 255, 255, 255],
+                                text_outline_width: 3,
+                                shadow: true,
+                                kind: { ...a.kind, bg_box: false },
+                              })
+                            : a,
+                        true
+                      )
+                    }
+                    className={toggleBtnCls(activeUseOutline && !activeTextBgBox)}
+                  >
+                    {t.editor.textPresetOutline}
+                  </button>
+                  <button
+                    onClick={() =>
+                      updateStyle(
+                        {
+                          textBgBox: true,
+                          useFill: true,
+                          fillHex: "#0f172a",
+                          strokeHex: "#ffffff",
+                          useTextOutline: false,
+                          shadow: true,
+                        },
+                        (a) =>
+                          a.kind.type === "text"
+                            ? {
+                                ...a,
+                                stroke_color: [255, 255, 255, 255],
+                                fill_color: [15, 23, 42, 230],
+                                text_outline_color: null,
+                                text_outline_width: 0,
+                                shadow: true,
+                                kind: { ...a.kind, bg_box: true },
+                              }
+                            : a,
+                        true
+                      )
+                    }
+                    className={toggleBtnCls(activeTextBgBox)}
+                  >
+                    {t.editor.textPresetBadge}
+                  </button>
+                </div>
+              </>
+            )}
+            {effectiveKind === "callout" && (
+              <div className="flex items-center gap-0.5">
+                <button
+                  onClick={() =>
+                    updateStyle(
+                      { useFill: true, fillHex: "#fffbeb", strokeHex: "#ef4444", dashStyle: "solid", shadow: true },
+                      (a) => ({
+                        ...a,
+                        stroke_color: [239, 68, 68, 255],
+                        fill_color: [255, 251, 235, 245],
+                        dash_style: "solid",
+                        shadow: true,
+                      }),
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(activeUseFill && activeFillHex === "#fffbeb")}
+                >
+                  {t.editor.calloutPresetClassic}
+                </button>
+                <button
+                  onClick={() =>
+                    updateStyle(
+                      { useFill: true, fillHex: "#0f172a", strokeHex: "#ffffff", dashStyle: "solid", shadow: true },
+                      (a) => ({
+                        ...a,
+                        stroke_color: [255, 255, 255, 255],
+                        fill_color: [15, 23, 42, 240],
+                        dash_style: "solid",
+                        shadow: true,
+                      }),
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(activeUseFill && activeFillHex === "#0f172a")}
+                >
+                  {t.editor.calloutPresetDark}
+                </button>
+                <button
+                  onClick={() =>
+                    updateStyle(
+                      { useFill: false, dashStyle: "dashed", shadow: false },
+                      (a) => ({
+                        ...a,
+                        fill_color: null,
+                        dash_style: "dashed",
+                        shadow: false,
+                      }),
+                      true
+                    )
+                  }
+                  className={toggleBtnCls(!activeUseFill)}
+                >
+                  {t.editor.calloutPresetHollow}
+                </button>
+              </div>
+            )}
+            {selectedAnn && (selectedAnn.kind.type === "text" || selectedAnn.kind.type === "callout") && (
+              <button
+                onClick={() => setEditTextRequest({ id: selectedAnn.id, nonce: Date.now() })}
+                className={toggleBtnCls(false)}
+              >
+                {t.editor.editText}
+              </button>
+            )}
+          </div>
+        )}
+
+        {effectiveKind === "blur" && (
+          <label className="flex items-center gap-1">
+            <span className="text-[var(--tack-muted)]">{t.editor.blurRadius}</span>
+            <input
+              type="range"
+              min={2}
+              max={40}
+              value={activeBlurRadius}
+              onChange={(e) => {
+                const br = Number(e.target.value);
+                updateStyle(
+                  { blurRadius: br },
+                  (a) => (a.kind.type === "blur" ? { ...a, kind: { ...a.kind, radius: br } } : a),
+                  false
+                );
+              }}
+              onMouseUp={commitCurrentAnnotations}
+              onPointerUp={commitCurrentAnnotations}
+              onKeyUp={commitCurrentAnnotations}
+              className="w-16 accent-sky-500"
+            />
+            <span className="w-6 font-mono text-[10px]">{activeBlurRadius}px</span>
+          </label>
+        )}
+
+        {effectiveKind === "pixelate" && (
+          <label className="flex items-center gap-1">
+            <span className="text-[var(--tack-muted)]">{t.editor.pixelSize}</span>
+            <input
+              type="range"
+              min={4}
+              max={48}
+              value={activePixelSize}
+              onChange={(e) => {
+                const bs = Number(e.target.value);
+                updateStyle(
+                  { pixelSize: bs },
+                  (a) => (a.kind.type === "pixelate" ? { ...a, kind: { ...a.kind, block_size: bs } } : a),
+                  false
+                );
+              }}
+              onMouseUp={commitCurrentAnnotations}
+              onPointerUp={commitCurrentAnnotations}
+              onKeyUp={commitCurrentAnnotations}
+              className="w-16 accent-amber-500"
+            />
+            <span className="w-6 font-mono text-[10px]">{activePixelSize}px</span>
+          </label>
+        )}
+
+        {effectiveKind === "magnifier" && (
+          <div className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.magZoom}</span>
+              <input
+                type="range"
+                min={1.5}
+                max={6}
+                step={0.1}
+                value={activeMagZoom}
+                onChange={(e) => {
+                  const mz = Number(e.target.value);
+                  updateStyle(
+                    { magnifierZoom: mz },
+                    (a) => (a.kind.type === "magnifier" ? { ...a, kind: { ...a.kind, zoom: mz } } : a),
+                    false
+                  );
+                }}
+                onMouseUp={commitCurrentAnnotations}
+                onPointerUp={commitCurrentAnnotations}
+                onKeyUp={commitCurrentAnnotations}
+                className="w-14 accent-purple-500"
+              />
+              <span className="w-7 font-mono text-[10px]">{activeMagZoom.toFixed(1)}×</span>
+            </label>
+            <button
+              onClick={() => {
+                const next = !activeMagConn;
+                updateStyle(
+                  { magnifierConnector: next },
+                  (a) => (a.kind.type === "magnifier" ? { ...a, kind: { ...a.kind, show_connector: next } } : a),
+                  true
+                );
+              }}
+              className={toggleBtnCls(activeMagConn)}
+            >
+              {t.editor.connector}
+            </button>
+          </div>
+        )}
+
+        {effectiveKind === "spotlight" && (
+          <div className="flex items-center gap-1.5">
+            <select
+              value={activeSpotShape}
+              onChange={(e) => {
+                const sh = e.target.value as "rect" | "ellipse";
+                updateStyle(
+                  { spotlightShape: sh },
+                  (a) => (a.kind.type === "spotlight" ? { ...a, kind: { ...a.kind, shape: sh } } : a),
+                  true
+                );
+              }}
+              className={`rounded border px-1.5 py-0.5 ${inputCls}`}
+            >
+              <option value="rect">{t.editor.spotRect}</option>
+              <option value="ellipse">{t.editor.spotEllipse}</option>
+            </select>
+            <label className="flex items-center gap-1">
+              <span className="text-[var(--tack-muted)]">{t.editor.spotDim}</span>
+              <input
+                type="range"
+                min={15}
+                max={90}
+                step={5}
+                value={Math.round(activeSpotDim * 100)}
+                onChange={(e) => {
+                  const dim = Number(e.target.value) / 100;
+                  updateStyle(
+                    { spotlightDim: dim },
+                    (a) => (a.kind.type === "spotlight" ? { ...a, kind: { ...a.kind, dim_opacity: dim } } : a),
+                    false
+                  );
+                }}
+                onMouseUp={commitCurrentAnnotations}
+                onPointerUp={commitCurrentAnnotations}
+                onKeyUp={commitCurrentAnnotations}
+                className="w-14 accent-slate-500"
+              />
+              <span className="w-7 font-mono text-[10px]">{Math.round(activeSpotDim * 100)}%</span>
+            </label>
+          </div>
+        )}
+
+        {effectiveKind === "step_badge" && (
+          <div className="flex items-center gap-1.5">
+            <select
+              value={activeStepShape}
+              onChange={(e) => {
+                const sh = e.target.value as "circle" | "square";
+                updateStyle(
+                  { stepShape: sh },
+                  (a) => (a.kind.type === "step_badge" ? { ...a, kind: { ...a.kind, shape: sh } } : a),
+                  true
+                );
+              }}
+              className={`rounded border px-1.5 py-0.5 ${inputCls}`}
+            >
+              <option value="circle">{t.editor.stepCircle}</option>
+              <option value="square">{t.editor.stepSquare}</option>
+            </select>
+            {selectedAnn?.kind.type === "step_badge" && (
+              <label className="flex items-center gap-1">
+                <span className="text-[var(--tack-muted)]">{t.editor.stepRadius}</span>
+                <input
+                  type="range"
+                  min={10}
+                  max={48}
+                  value={activeStepRadius}
+                  onChange={(e) => {
+                    const r = Number(e.target.value);
+                    handleUpdateAnnotation(
+                      selectedAnn.id,
+                      (a) => (a.kind.type === "step_badge" ? { ...a, kind: { ...a.kind, radius: r } } : a),
+                      false
+                    );
+                  }}
+                  onMouseUp={commitCurrentAnnotations}
+                  onPointerUp={commitCurrentAnnotations}
+                  onKeyUp={commitCurrentAnnotations}
+                  className="w-14 accent-blue-500"
+                />
+                <span className="w-5 font-mono text-[10px]">{activeStepRadius}</span>
+              </label>
+            )}
+            {tool === "step_badge" && (
+              <>
+                <span className="text-[var(--tack-muted)]">{t.editor.nextStep} #{defaults.stepNext}</span>
+                <button
+                  onClick={() => setDefaults({ ...defaults, stepNext: 1 })}
+                  className="rounded border border-[var(--tack-border)] px-1.5 py-0.5 hover:bg-blue-500/15"
+                >
+                  {t.editor.resetStep}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {effectiveKind === "stamp" && (
           <select
-            value={defaults.stampId}
-            onChange={(e) => setDefaults({ ...defaults, stampId: e.target.value })}
-            className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5"
+            value={activeStampId}
+            onChange={(e) => {
+              const sid = e.target.value;
+              updateStyle(
+                { stampId: sid },
+                (a) => (a.kind.type === "stamp" ? { ...a, kind: { ...a.kind, stamp_id: sid } } : a),
+                true
+              );
+            }}
+            className={`rounded border px-1.5 py-0.5 ${inputCls}`}
           >
             {["approved", "check", "cross", "bug", "wip", "warn", "info", "star"].map((st) => (
               <option key={st} value={st}>
@@ -565,6 +2011,7 @@ export function EditorView() {
             ))}
           </select>
         )}
+
         {tool === "crop" && cropRect && (
           <button
             onClick={applyCrop}
@@ -578,7 +2025,7 @@ export function EditorView() {
             <select
               value={defaults.cutoutOrientation}
               onChange={(e) => setDefaults({ ...defaults, cutoutOrientation: e.target.value as Orientation })}
-              className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5"
+              className={`rounded border px-1.5 py-0.5 ${inputCls}`}
             >
               <option value="horizontal">{t.editor.stripH}</option>
               <option value="vertical">{t.editor.stripV}</option>
@@ -586,7 +2033,7 @@ export function EditorView() {
             <select
               value={defaults.cutoutSeam}
               onChange={(e) => setDefaults({ ...defaults, cutoutSeam: e.target.value as SeamStyle })}
-              className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5"
+              className={`rounded border px-1.5 py-0.5 ${inputCls}`}
             >
               <option value="seamless">{t.editor.seamSeamless}</option>
               <option value="zigzag">{t.editor.seamZigzag}</option>
@@ -604,29 +2051,60 @@ export function EditorView() {
             )}
           </div>
         )}
+
         {selectedId && (
-          <button
-            onClick={deleteSelected}
-            className="ml-auto flex items-center gap-1 rounded bg-rose-500/20 px-2 py-0.5 text-rose-300 hover:bg-rose-500/35"
-          >
-            <Trash2 size={12} />
-            {t.editor.delete}
-          </button>
+          <div className="ml-auto flex items-center gap-1">
+            <button
+              title={t.editor.duplicate}
+              onClick={duplicateSelected}
+              className={`flex items-center gap-0.5 rounded border px-1.5 py-0.5 ${inputCls}`}
+            >
+              <Copy size={11} />
+              <span>{t.editor.duplicate}</span>
+            </button>
+            <button
+              title={t.editor.bringFront}
+              onClick={() => reorderSelected("front")}
+              className={`rounded border p-1 ${inputCls}`}
+            >
+              <ArrowUp size={11} />
+            </button>
+            <button
+              title={t.editor.sendBack}
+              onClick={() => reorderSelected("back")}
+              className={`rounded border p-1 ${inputCls}`}
+            >
+              <ArrowDown size={11} />
+            </button>
+            <button
+              onClick={deleteSelected}
+              className="flex items-center gap-1 rounded bg-rose-500/20 px-2 py-0.5 text-rose-500 hover:bg-rose-500/30"
+            >
+              <Trash2 size={12} />
+              {t.editor.delete}
+            </button>
+          </div>
         )}
       </div>
 
       {/* Main Workspace */}
       <div className="flex flex-1 min-h-0">
         {/* Left Tool Sidebar */}
-        <div className="flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-[#252b3c] bg-[#181d2b] py-1.5">
+        <div className="flex w-11 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-[var(--tack-border)] bg-[var(--tack-panel)] py-1.5">
           {TOOLS.map((toolItem) => (
             <button
               key={toolItem.id}
+              data-tool={toolItem.id}
               title={t.editor.tools[toolItem.id]}
-              onClick={() => setTool(toolItem.id)}
+              onClick={() => {
+                setTool(toolItem.id);
+                if (toolItem.id !== "select") setSelectedId(null);
+              }}
               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
                 tool === toolItem.id
                   ? "bg-blue-600 text-white shadow"
+                  : isLight
+                  ? "text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
                   : "text-slate-400 hover:bg-white/10 hover:text-white"
               }`}
             >
@@ -645,6 +2123,7 @@ export function EditorView() {
           zoom={zoom}
           ocrLines={ocrResult?.lines ?? []}
           showOcrOverlay={showOcrOverlay && inspectorTab === "ocr"}
+          editTextRequest={editTextRequest}
           onSelect={setSelectedId}
           onAddAnnotation={handleAddAnnotation}
           onUpdateAnnotation={handleUpdateAnnotation}
@@ -655,12 +2134,13 @@ export function EditorView() {
           onZoomChange={setZoom}
           onCursorInfo={(x, y, rgba) => setCursorInfo(`${x}, ${y} · ${rgba}`)}
           onStepIncrement={() => setDefaults((d) => ({ ...d, stepNext: d.stepNext + 1 }))}
+          onViewportSize={handleViewportSize}
         />
 
         {/* Right Inspector Panel */}
         {showInspector && (
-          <div className="flex w-72 shrink-0 flex-col border-l border-[#252b3c] bg-[#181d2b] text-xs">
-            <div className="grid grid-cols-5 border-b border-[#252b3c] bg-[#151926] text-[10px] font-medium">
+          <div className="flex w-72 shrink-0 flex-col border-l border-[var(--tack-border)] bg-[var(--tack-panel)] text-xs">
+            <div className="grid grid-cols-5 border-b border-[var(--tack-border)] bg-[var(--tack-bg)] text-[10px] font-medium">
               {(
                 [
                   ["effects", t.editor.tabEffects, <Sparkles key="e" size={12} />],
@@ -675,8 +2155,10 @@ export function EditorView() {
                   onClick={() => setInspectorTab(id)}
                   className={`flex flex-col items-center gap-0.5 py-2 transition ${
                     inspectorTab === id
-                      ? "border-b-2 border-blue-500 text-blue-300 bg-[#1c2233]"
-                      : "text-slate-400 hover:text-slate-200"
+                      ? isLight
+                        ? "border-b-2 border-blue-600 text-blue-600 bg-[var(--tack-panel)]"
+                        : "border-b-2 border-blue-500 text-blue-300 bg-[#1c2233]"
+                      : "text-[var(--tack-muted)] hover:text-[var(--tack-text)]"
                   }`}
                 >
                   {icon}
@@ -791,9 +2273,9 @@ export function EditorView() {
                         max={40}
                         value={borderWidth}
                         onChange={(e) => setBorderWidth(Number(e.target.value))}
-                        className="w-16 rounded border border-slate-600 bg-slate-800 px-2 py-1"
+                        className={`w-16 rounded border px-2 py-1 ${inputCls}`}
                       />
-                      <span className="text-slate-400">px</span>
+                      <span className="text-[var(--tack-muted)]">px</span>
                     </div>
                     <PanelBtn
                       label={t.editor.applyBorder}
@@ -818,7 +2300,7 @@ export function EditorView() {
                     <input
                       value={captionText}
                       onChange={(e) => setCaptionText(e.target.value)}
-                      className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
+                      className={`mb-2 w-full rounded border px-2 py-1 text-xs ${inputCls}`}
                     />
                     <PanelBtn
                       label={t.editor.addCaption}
@@ -846,12 +2328,12 @@ export function EditorView() {
                     <input
                       value={wmText}
                       onChange={(e) => setWmText(e.target.value)}
-                      className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1 text-xs"
+                      className={`mb-2 w-full rounded border px-2 py-1 text-xs ${inputCls}`}
                     />
                     <select
                       value={wmAnchor}
                       onChange={(e) => setWmAnchor(e.target.value as WatermarkAnchor)}
-                      className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                      className={`mb-2 w-full rounded border px-2 py-1 ${inputCls}`}
                     >
                       <option value="bottom_right">{t.editor.wmBR}</option>
                       <option value="bottom_left">{t.editor.wmBL}</option>
@@ -907,7 +2389,7 @@ export function EditorView() {
                     ).map(([key, label, min, max, step]) => (
                       <div key={key} className="mb-2">
                         <div className="flex justify-between text-[11px] mb-0.5">
-                          <span className="text-slate-400">{label}</span>
+                          <span className="text-[var(--tack-muted)]">{label}</span>
                           <span className="font-mono">{adj[key]}</span>
                         </div>
                         <input
@@ -922,17 +2404,19 @@ export function EditorView() {
                       </div>
                     ))}
                     <div className="flex gap-1.5">
-                      <PanelBtn
-                        label={t.common.apply}
-                        full
-                        primary
-                        onClick={async () => {
-                          if (!activeId) return;
-                          await tackApi.applyColorAdjustments(activeId, adj);
-                          await loadTab(activeId);
-                          flash(t.editor.adjustToast);
-                        }}
-                      />
+                      <div className="flex-1 min-w-0">
+                        <PanelBtn
+                          label={t.common.apply}
+                          full
+                          primary
+                          onClick={async () => {
+                            if (!activeId) return;
+                            await tackApi.applyColorAdjustments(activeId, adj);
+                            await loadTab(activeId, true);
+                            flash(t.editor.adjustToast);
+                          }}
+                        />
+                      </div>
                       <PanelBtn
                         label={t.common.reset}
                         onClick={() =>
@@ -959,23 +2443,25 @@ export function EditorView() {
                         type="number"
                         value={arbAngle}
                         onChange={(e) => setArbAngle(Number(e.target.value))}
-                        className="w-16 rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                        className={`w-16 rounded border px-2 py-1 ${inputCls}`}
                       />
-                      <span className="text-slate-400">°</span>
-                      <PanelBtn
-                        label={t.editor.rotate}
-                        full
-                        onClick={() =>
-                          applyTransform({ op: "rotate_arbitrary", degrees: arbAngle, background: [0, 0, 0, 0] })
-                        }
-                      />
+                      <span className="text-[var(--tack-muted)]">°</span>
+                      <div className="flex-1 min-w-0">
+                        <PanelBtn
+                          label={t.editor.rotate}
+                          full
+                          onClick={() =>
+                            applyTransform({ op: "rotate_arbitrary", degrees: arbAngle, background: [0, 0, 0, 0] })
+                          }
+                        />
+                      </div>
                     </div>
                   </Section>
 
                   <Section title={t.editor.resizeImage}>
                     <div className="grid grid-cols-2 gap-2 mb-2">
                       <label className="block">
-                        <span className="text-[10px] text-slate-400">{t.editor.widthLabel}</span>
+                        <span className="text-[10px] text-[var(--tack-muted)]">{t.editor.widthLabel}</span>
                         <input
                           type="number"
                           value={resizeW}
@@ -986,11 +2472,11 @@ export function EditorView() {
                               setResizeH(Math.max(1, Math.round((nw * img.naturalHeight) / img.naturalWidth)));
                             }
                           }}
-                          className="mt-0.5 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                          className={`mt-0.5 w-full rounded border px-2 py-1 ${inputCls}`}
                         />
                       </label>
                       <label className="block">
-                        <span className="text-[10px] text-slate-400">{t.editor.heightLabel}</span>
+                        <span className="text-[10px] text-[var(--tack-muted)]">{t.editor.heightLabel}</span>
                         <input
                           type="number"
                           value={resizeH}
@@ -1001,7 +2487,7 @@ export function EditorView() {
                               setResizeW(Math.max(1, Math.round((nh * img.naturalWidth) / img.naturalHeight)));
                             }
                           }}
-                          className="mt-0.5 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                          className={`mt-0.5 w-full rounded border px-2 py-1 ${inputCls}`}
                         />
                       </label>
                     </div>
@@ -1026,7 +2512,7 @@ export function EditorView() {
                   <Section title={t.editor.selectOpenTabs}>
                     <div className="space-y-1 max-h-40 overflow-y-auto mb-2">
                       {tabs.map((tabItem) => (
-                        <label key={tabItem.id} className="flex items-center gap-2 rounded px-1.5 py-1 hover:bg-white/5 cursor-pointer">
+                        <label key={tabItem.id} className={`flex items-center gap-2 rounded px-1.5 py-1 cursor-pointer ${isLight ? "hover:bg-slate-200/60" : "hover:bg-white/5"}`}>
                           <input
                             type="checkbox"
                             checked={selectedCombine.includes(tabItem.id)}
@@ -1043,7 +2529,7 @@ export function EditorView() {
                     <select
                       value={combineOrient}
                       onChange={(e) => setCombineOrient(e.target.value as Orientation)}
-                      className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                      className={`mb-2 w-full rounded border px-2 py-1 ${inputCls}`}
                     >
                       <option value="horizontal">{t.editor.sideBySide}</option>
                       <option value="vertical">{t.editor.stacked}</option>
@@ -1070,7 +2556,7 @@ export function EditorView() {
                     <select
                       value={pdfSize}
                       onChange={(e) => setPdfSize(e.target.value as PdfPageSize)}
-                      className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                      className={`mb-2 w-full rounded border px-2 py-1 ${inputCls}`}
                     >
                       <option value="a4">{t.editor.pageA4}</option>
                       <option value="letter">{t.editor.pageLetter}</option>
@@ -1109,7 +2595,7 @@ export function EditorView() {
                   <select
                     value={ocrLang}
                     onChange={(e) => setOcrLang(e.target.value)}
-                    className="mb-2 w-full rounded border border-slate-600 bg-slate-900 px-2 py-1"
+                    className={`mb-2 w-full rounded border px-2 py-1 ${inputCls}`}
                   >
                     <option value="">{t.common.systemDefault}</option>
                     {ocrLangs.map((l) => (
@@ -1133,7 +2619,7 @@ export function EditorView() {
                         value={ocrResult.full_text}
                         onChange={(e) => setOcrResult({ ...ocrResult, full_text: e.target.value })}
                         rows={10}
-                        className="w-full rounded border border-slate-600 bg-slate-900 p-2 font-mono text-[11px] leading-relaxed"
+                        className={`w-full rounded border p-2 font-mono text-[11px] leading-relaxed ${inputCls}`}
                       />
                       <PanelBtn
                         icon={<ClipboardCopy size={12} />}
@@ -1154,13 +2640,16 @@ export function EditorView() {
       </div>
 
       {/* Status Bar */}
-      <div className="flex h-6 shrink-0 items-center justify-between border-t border-[#252b3c] bg-[#141822] px-3 text-[11px] text-slate-400">
+      <div className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--tack-border)] bg-[var(--tack-bg)] px-3 text-[11px] text-[var(--tack-muted)]">
         <div className="flex items-center gap-4">
           <span>{img ? `${img.naturalWidth} × ${img.naturalHeight} px` : t.editor.noImage}</span>
           <span>{t.editor.annotations}: {annotations.length}</span>
           <span className="font-mono">{cursorInfo}</span>
+          {selectedAnn && (
+            <span className="opacity-70">{t.editor.doubleClickEditHint}</span>
+          )}
         </div>
-        <div className="text-sky-400 font-medium">{statusMsg ?? t.common.ready}</div>
+        <div className={isLight ? "text-blue-600 font-medium" : "text-sky-400 font-medium"}>{statusMsg ?? t.common.ready}</div>
       </div>
 
       {showExport && activeId && (
@@ -1189,7 +2678,8 @@ function ExportModal({
   onClose: () => void;
   onSaved: (msg: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, isZh } = useI18n();
+  const { isLight } = useTheme();
   const [format, setFormat] = useState<ImageFormat>("png");
   const [quality, setQuality] = useState(90);
   const [est, setEst] = useState<number | null>(null);
@@ -1220,21 +2710,23 @@ function ExportModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-80 rounded-2xl border border-slate-600 bg-[#1a1f2e] p-4 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm">
+      <div className="w-80 rounded-2xl border border-[var(--tack-border)] bg-[var(--tack-panel)] text-[var(--tack-text)] p-4 shadow-2xl">
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-semibold">{t.editor.exportImage}</h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
+          <button onClick={onClose} className="text-[var(--tack-muted)] hover:text-[var(--tack-text)]">
             <X size={16} />
           </button>
         </div>
         <div className="space-y-3 text-xs">
           <label className="block">
-            <span className="text-slate-400">{t.editor.format}</span>
+            <span className="text-[var(--tack-muted)]">{t.editor.format}</span>
             <select
               value={format}
               onChange={(e) => setFormat(e.target.value as ImageFormat)}
-              className="mt-1 w-full rounded-lg border border-slate-600 bg-slate-900 px-2.5 py-1.5"
+              className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 ${
+                isLight ? "border-[var(--tack-border)] bg-white text-[var(--tack-text)]" : "border-slate-600 bg-slate-900 text-slate-100"
+              }`}
             >
               {(["png", "jpeg", "webp", "bmp", "tiff", "gif", "tga", "ico", "pdf"] as ImageFormat[]).map((f) => (
                 <option key={f} value={f}>
@@ -1246,7 +2738,7 @@ function ExportModal({
           {(format === "jpeg" || format === "pdf") && (
             <label className="block">
               <div className="flex justify-between">
-                <span className="text-slate-400">{t.editor.quality}</span>
+                <span className="text-[var(--tack-muted)]">{t.editor.quality}</span>
                 <span className="font-mono">{quality}%</span>
               </div>
               <input
@@ -1259,12 +2751,12 @@ function ExportModal({
               />
             </label>
           )}
-          <div className="flex items-center justify-between rounded-lg bg-slate-900/70 px-3 py-2 text-[11px]">
-            <span className="text-slate-400">{t.editor.estSize}</span>
-            <span className="font-mono text-sky-300">{est !== null ? formatBytes(est) : t.editor.calculating}</span>
+          <div className="flex items-center justify-between rounded-lg bg-[var(--tack-panel-2)] px-3 py-2 text-[11px]">
+            <span className="text-[var(--tack-muted)]">{t.editor.estSize}</span>
+            <span className={`font-mono ${isLight ? "text-blue-600" : "text-sky-300"}`}>{est !== null ? formatBytes(est) : t.editor.calculating}</span>
           </div>
           <div className="flex justify-end gap-2 pt-1">
-            <button onClick={onClose} className="rounded-lg px-3 py-1.5 hover:bg-white/10">
+            <button onClick={onClose} className={`rounded-lg px-3 py-1.5 ${isLight ? "hover:bg-slate-200/80" : "hover:bg-white/10"}`}>
               {t.common.cancel}
             </button>
             <button
@@ -1297,10 +2789,10 @@ function TopBtn({
     <button
       disabled={disabled}
       onClick={onClick}
-      className={`flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition disabled:opacity-35 ${
+      className={`flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium whitespace-nowrap shrink-0 transition disabled:opacity-35 ${
         primary
           ? "bg-blue-600 text-white hover:bg-blue-500"
-          : "text-slate-200 hover:bg-white/10"
+          : "text-[var(--tack-text)] hover:bg-blue-500/15"
       }`}
     >
       {icon}
@@ -1311,8 +2803,8 @@ function TopBtn({
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-[#2a3146] bg-[#1e2436] p-2.5">
-      <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">{title}</div>
+    <div className="rounded-xl border border-[var(--tack-border)] bg-[var(--tack-panel-2)] p-2.5">
+      <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--tack-muted)]">{title}</div>
       {children}
     </div>
   );
@@ -1337,12 +2829,12 @@ function PanelBtn({
     <button
       disabled={disabled}
       onClick={onClick}
-      className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition disabled:opacity-40 ${
+      className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition disabled:opacity-40 ${
         full ? "w-full" : ""
       } ${
         primary
           ? "bg-blue-600 text-white hover:bg-blue-500"
-          : "border border-slate-600/70 bg-slate-800/80 text-slate-200 hover:bg-slate-700"
+          : "border border-[var(--tack-border)] bg-[var(--tack-panel)] text-[var(--tack-text)] hover:bg-blue-500/15"
       }`}
     >
       {icon}

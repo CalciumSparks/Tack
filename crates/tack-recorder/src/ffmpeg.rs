@@ -1,12 +1,25 @@
 use crate::config::{AudioSource, FfmpegStatus, VideoEditRequest, VideoFormat, VideoProbeInfo};
 use image::RgbaImage;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use tack_core::{TackError, TackResult};
 
+fn command_no_window(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut cmd = Command::new(exe);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd
+}
+
 fn probe_version(exe: &Path) -> Option<String> {
-    let out = Command::new(exe).arg("-version").output().ok()?;
+    let out = command_no_window(exe).arg("-version").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -110,6 +123,8 @@ pub fn discover_ffmpeg(custom_path: Option<&str>) -> FfmpegStatus {
 pub struct FfmpegVideoPipe {
     child: Child,
     stdin: Option<ChildStdin>,
+    stderr_lines: Arc<Mutex<Vec<String>>>,
+    stderr_thread: Option<JoinHandle<()>>,
     width: u32,
     height: u32,
 }
@@ -135,7 +150,7 @@ impl FfmpegVideoPipe {
             }
         }
 
-        let mut cmd = Command::new(ffmpeg_bin);
+        let mut cmd = command_no_window(ffmpeg_bin);
         cmd.args([
             "-y",
             "-f",
@@ -219,9 +234,26 @@ impl FfmpegVideoPipe {
             .spawn()
             .map_err(|e| TackError::Recorder(format!("Failed to launch ffmpeg: {}", e)))?;
         let stdin = child.stdin.take();
+        let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stderr_thread = child.stderr.take().map(|stderr| {
+            let lines_ref = stderr_lines.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    let mut buf = lines_ref.lock().unwrap();
+                    buf.push(line);
+                    if buf.len() > 20 {
+                        let excess = buf.len() - 20;
+                        buf.drain(0..excess);
+                    }
+                }
+            })
+        });
         Ok(Self {
             child,
             stdin,
+            stderr_lines,
+            stderr_thread,
             width: enc_w,
             height: enc_h,
         })
@@ -262,15 +294,24 @@ impl FfmpegVideoPipe {
 
     pub fn finish(mut self) -> TackResult<()> {
         drop(self.stdin.take());
-        let output = self
+        let status = self
             .child
-            .wait_with_output()
+            .wait()
             .map_err(|e| TackError::Recorder(format!("FFmpeg wait failed: {}", e)))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(th) = self.stderr_thread.take() {
+            let _ = th.join();
+        }
+        if !status.success() {
+            let last = self
+                .stderr_lines
+                .lock()
+                .unwrap()
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "unknown error".to_string());
             return Err(TackError::Recorder(format!(
                 "FFmpeg exited with error: {}",
-                stderr.lines().last().unwrap_or("unknown error")
+                last
             )));
         }
         Ok(())
@@ -283,7 +324,7 @@ pub fn probe_video(path: &str, custom_ffmpeg: Option<&str>) -> TackResult<VideoP
         .ffprobe_path
         .ok_or_else(|| TackError::Recorder("ffprobe not found (install FFmpeg)".into()))?;
 
-    let out = Command::new(ffprobe)
+    let out = command_no_window(ffprobe)
         .args([
             "-v",
             "quiet",
@@ -343,6 +384,11 @@ pub fn probe_video(path: &str, custom_ffmpeg: Option<&str>) -> TackResult<VideoP
 
 /// Builds FFmpeg CLI arguments for editing/trimming/cutting/speed/watermark/GIF export.
 pub fn build_edit_ffmpeg_args(req: &VideoEditRequest) -> Vec<String> {
+    build_edit_ffmpeg_args_with_audio(req, true)
+}
+
+/// Builds FFmpeg CLI arguments, emitting audio speed filters only when `has_audio` is true.
+pub fn build_edit_ffmpeg_args_with_audio(req: &VideoEditRequest, has_audio: bool) -> Vec<String> {
     let mut args = vec!["-y".to_string()];
     if let Some(start) = req.trim_start_sec.filter(|&s| s > 0.01) {
         args.push("-ss".into());
@@ -402,7 +448,7 @@ pub fn build_edit_ffmpeg_args(req: &VideoEditRequest) -> Vec<String> {
                 args.push("-vf".into());
                 args.push(vfilters.join(","));
             }
-            if (speed - 1.0).abs() > 0.02 {
+            if has_audio && (speed - 1.0).abs() > 0.02 {
                 let mut atempo_parts = Vec::new();
                 let mut rem = speed;
                 while rem > 2.0 {
@@ -448,8 +494,11 @@ pub fn export_edited_video(req: &VideoEditRequest) -> TackResult<String> {
     let ffmpeg = status
         .ffmpeg_path
         .ok_or_else(|| TackError::Recorder("FFmpeg not found. Install FFmpeg or set its path in Settings.".into()))?;
-    let args = build_edit_ffmpeg_args(req);
-    let out = Command::new(ffmpeg)
+    let has_audio = probe_video(&req.input_path, req.ffmpeg_path.as_deref())
+        .map(|p| p.has_audio)
+        .unwrap_or(false);
+    let args = build_edit_ffmpeg_args_with_audio(req, has_audio);
+    let out = command_no_window(ffmpeg)
         .args(&args)
         .output()
         .map_err(|e| TackError::Recorder(format!("Failed to execute FFmpeg: {}", e)))?;
@@ -473,7 +522,7 @@ pub fn extract_frame_to_rgba(
         .ffmpeg_path
         .ok_or_else(|| TackError::Recorder("FFmpeg not found".into()))?;
     let tmp = std::env::temp_dir().join(format!("tack_frame_{}.png", uuid::Uuid::new_v4()));
-    let out = Command::new(ffmpeg)
+    let out = command_no_window(ffmpeg)
         .args([
             "-y",
             "-ss",

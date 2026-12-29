@@ -23,6 +23,13 @@ export function CaptureOverlayView() {
   const [freehandPts, setFreehandPts] = useState<PointF[]>([]);
   const [polygonMode, setPolygonMode] = useState(false);
   const [colorText, setColorText] = useState("#000000");
+  const [viewportTick, setViewportTick] = useState(0);
+
+  useEffect(() => {
+    const onResize = () => setViewportTick((v) => v + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -224,75 +231,84 @@ export function CaptureOverlayView() {
       ctx.fillText(dimLabel, lx + 6, ly + 14);
     }
 
-    // Crosshair lines
-    const cx = cursor.x * scaleX;
-    const cy = cursor.y * scaleY;
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(cx, 0);
-    ctx.lineTo(cx, vh);
-    ctx.moveTo(0, cy);
-    ctx.lineTo(vw, cy);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    const hideReticle =
+      meta.mode === "region" &&
+      !dragging &&
+      !!selection &&
+      selection.width >= 8 &&
+      selection.height >= 8;
 
-    // 8× Precision Pixel Loupe near cursor
-    const loupeSize = 112;
-    const zoom = 8;
-    const sampleSpan = Math.floor(loupeSize / zoom);
-    const lx = cx + 24 + loupeSize > vw ? cx - 24 - loupeSize : cx + 24;
-    const ly = cy + 24 + loupeSize + 44 > vh ? cy - 24 - loupeSize - 44 : cy + 24;
+    if (!hideReticle) {
+      // Crosshair lines
+      const cx = cursor.x * scaleX;
+      const cy = cursor.y * scaleY;
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cx, 0);
+      ctx.lineTo(cx, vh);
+      ctx.moveTo(0, cy);
+      ctx.lineTo(vw, cy);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-    ctx.save();
-    ctx.fillStyle = "#0f172a";
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.rect(lx, ly, loupeSize, loupeSize);
-    ctx.fill();
-    ctx.clip();
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-      img,
-      cursor.x - sampleSpan / 2,
-      cursor.y - sampleSpan / 2,
-      sampleSpan,
-      sampleSpan,
-      lx,
-      ly,
-      loupeSize,
-      loupeSize
-    );
-    // Center pixel reticle
-    ctx.strokeStyle = "#facc15";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(
-      lx + loupeSize / 2 - zoom / 2,
-      ly + loupeSize / 2 - zoom / 2,
-      zoom,
-      zoom
-    );
-    ctx.restore();
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(lx, ly, loupeSize, loupeSize);
+      // 8× Precision Pixel Loupe near cursor
+      const loupeSize = 112;
+      const zoom = 8;
+      const sampleSpan = Math.floor(loupeSize / zoom);
+      const lx = cx + 24 + loupeSize > vw ? cx - 24 - loupeSize : cx + 24;
+      const ly = cy + 24 + loupeSize + 44 > vh ? cy - 24 - loupeSize - 44 : cy + 24;
 
-    // Loupe readout footer
-    ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
-    ctx.fillRect(lx, ly + loupeSize, loupeSize, 40);
-    ctx.fillStyle = "#e2e8f0";
-    ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
-    ctx.fillText(`(${Math.round(cursor.x)}, ${Math.round(cursor.y)})`, lx + 6, ly + loupeSize + 15);
-    ctx.fillStyle = colorText;
-    ctx.fillRect(lx + 6, ly + loupeSize + 22, 10, 10);
-    ctx.fillStyle = "#94a3b8";
-    ctx.fillText(colorText, lx + 22, ly + loupeSize + 31);
-  }, [meta, cursor, selection, hoveredWin, freehandPts, dragging, colorText]);
+      ctx.save();
+      ctx.fillStyle = "#0f172a";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.rect(lx, ly, loupeSize, loupeSize);
+      ctx.fill();
+      ctx.clip();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        img,
+        cursor.x - sampleSpan / 2,
+        cursor.y - sampleSpan / 2,
+        sampleSpan,
+        sampleSpan,
+        lx,
+        ly,
+        loupeSize,
+        loupeSize
+      );
+      // Center pixel reticle
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(
+        lx + loupeSize / 2 - zoom / 2,
+        ly + loupeSize / 2 - zoom / 2,
+        zoom,
+        zoom
+      );
+      ctx.restore();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(lx, ly, loupeSize, loupeSize);
+
+      // Loupe readout footer
+      ctx.fillStyle = "rgba(15, 23, 42, 0.94)";
+      ctx.fillRect(lx, ly + loupeSize, loupeSize, 40);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(`(${Math.round(cursor.x)}, ${Math.round(cursor.y)})`, lx + 6, ly + loupeSize + 15);
+      ctx.fillStyle = colorText;
+      ctx.fillRect(lx + 6, ly + loupeSize + 22, 10, 10);
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText(colorText, lx + 22, ly + loupeSize + 31);
+    }
+  }, [meta, cursor, selection, hoveredWin, freehandPts, dragging, colorText, viewportTick]);
 
   const confirmRegion = useCallback(
-    async (actionOverride?: OutputTarget) => {
+    async (actionOverride?: OutputTarget, startScroll?: boolean) => {
       if (!selection || selection.width < 2 || selection.height < 2) return;
       await tackApi.completeRegionCapture(
         {
@@ -301,7 +317,8 @@ export function CaptureOverlayView() {
           width: Math.round(selection.width),
           height: Math.round(selection.height),
         },
-        actionOverride
+        actionOverride,
+        startScroll
       );
     },
     [selection]
@@ -538,7 +555,7 @@ export function CaptureOverlayView() {
         selection.height >= 8 && (
           <div
             style={{
-              left: Math.min(window.innerWidth - 360, Math.max(12, selection.x * scaleX)),
+              left: Math.min(window.innerWidth - 420, Math.max(12, selection.x * scaleX)),
               top: Math.min(
                 window.innerHeight - 52,
                 (selection.y + selection.height) * scaleY + 10
@@ -551,8 +568,9 @@ export function CaptureOverlayView() {
             <ActionBtn icon={<Save size={13} />} label={t.overlay.save} onClick={() => confirmRegion("file_auto_save")} />
             <ActionBtn icon={<Pin size={13} />} label={t.overlay.pin} onClick={() => confirmRegion("pin")} />
             <ActionBtn icon={<ScanText size={13} />} label={t.overlay.ocr} onClick={() => confirmRegion("ocr")} />
-            <ActionBtn icon={<ScrollText size={13} />} label={t.overlay.cancel} onClick={() => tackApi.cancelOverlay()} />
+            <ActionBtn icon={<ScrollText size={13} />} label={t.overlay.scroll} onClick={() => confirmRegion(undefined, true)} />
             <button
+              title={t.overlay.cancel}
               onClick={() => tackApi.cancelOverlay()}
               className="rounded-md p-1 text-slate-400 hover:bg-rose-500/80 hover:text-white"
             >

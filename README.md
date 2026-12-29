@@ -34,8 +34,12 @@
 
 ### 3. 多标签图像编辑器与矢量标注
 - 支持多标签页管理、撤销 / 重做（每标签页上限 30 步快照）、画布缩放（10%–800% / `Ctrl+滚轮`）与平移、透明棋盘格背景及像素色值状态栏
-- **14 种矢量标注工具**（实时预览 + 可合并光栅化）：
-  - 选择/移动、画布平移、直线、箭头（支持曲线控制点/双向/实心/空心/锥形箭头）、矩形、椭圆、画笔、荧光笔（正片叠底）、文字、气泡标注、自动递增步骤编号徽章、模糊、马赛克、聚光灯、放大镜、印章
+- **17 种矢量标注工具**（实时预览 + 可合并光栅化，与 Rust 光栅化器 1:1 对齐）：
+  - 支持 **8 手柄缩放**、**旋转手柄**（`Shift` 15° 吸附）、**不透明度（10%–100%）**、投影、实心/空心切换、实线/虚线/点线样式与双击二次编辑
+  - **丰富箭头与线帽**：锥形箭身（尾细头粗 / 尾粗头细）、双向箭头、8 种端帽样式（`|—|`、`●—●`、`○—○`、`◆—◆`、实心/空心/三角/无）；新增**三次贝塞尔曲线（`U`）**双控制柄工具
+  - **折线与多边形 / 星形工具**：支持多顶点**折线（`Y`）**与**多边形（`D`）**（吸附闭合、拖拽预设三角形/菱形/五边形/六边形/3–12 边形/五角星），并支持逐顶点拖拽编辑
+  - **富文本字体与样式**：内置 18 种中英系统字体（原生粗体/斜体变体 + CJK 回退）、下划线、删除线、左/中/右对齐、描边/光晕及所见即所得内联编辑
+  - 完整工具列表：选择/移动、画布平移、直线、箭头、三次曲线、折线、多边形、矩形、椭圆、画笔、荧光笔（正片叠底）、文字、气泡标注、自动递增步骤编号徽章、模糊、马赛克、聚光灯、放大镜、印章
 - **裁剪 & FastStone 标志性裁条拼接（Cut-Out Strip）**：
   - 交互式水平/垂直裁除多余条带，支持 **无痕 / 锯齿 / 波浪 / 阴影 / 留白** 5 种接缝样式
 - **边缘特效与滤镜**：
@@ -113,17 +117,21 @@ Tack/
 
 | 功能 | 默认快捷键 |
 | :--- | :--- |
-| 捕获全屏 | `PrintScreen` |
-| 捕获活动窗口 | `Alt+PrintScreen` |
-| 捕获窗口 / 控件 | `Shift+PrintScreen` |
-| 捕获矩形区域 | `Ctrl+PrintScreen` |
-| 捕获滚动窗口 | `Ctrl+Alt+PrintScreen` |
-| 捕获手绘区域 | `Ctrl+Shift+F` |
-| 捕获固定区域 | `Ctrl+Shift+X` |
-| 重复上次捕获 | `Ctrl+Shift+R` |
-| 文字识别（OCR 区域） | `Ctrl+Shift+O` |
-| 屏幕录像机 | `Ctrl+Shift+V` |
-| 屏幕画笔 | `Ctrl+Shift+D` |
+| 捕获矩形区域 | `Alt+Shift+A` |
+| 捕获活动窗口 | `Alt+Shift+W` |
+| 捕获窗口 / 控件 | `Alt+Shift+E` |
+| 捕获手绘区域 | `Alt+Shift+H` |
+| 捕获全屏 | `Alt+Shift+F` |
+| 捕获滚动窗口 | `Alt+Shift+S` |
+| 捕获固定区域 | `Alt+Shift+X` |
+| 重复上次捕获 | `Alt+Shift+R` |
+| 文字识别（OCR 区域） | `Alt+Shift+O` |
+| 屏幕录像机 | `Alt+Shift+V` |
+| 屏幕画笔 | `Alt+Shift+D` |
+| 屏幕取色器 | `Alt+Shift+C` |
+| 屏幕放大镜 | `Alt+Shift+M` |
+| 屏幕标尺 | `Alt+Shift+U` |
+| 显示 / 隐藏浮动栏 | `Alt+Shift+T` |
 
 > 可在 **设置 → 全局热键** 中随时修改。若某个热键被系统或其他软件占用（例如 Windows 截图工具占用了 `PrintScreen`），程序不会崩溃，并会在设置界面标示“冲突”。
 
@@ -200,7 +208,7 @@ wsl -d FedoraLinux-45 -e bash -c "bash <repo-path>/scripts/wsl-cargo.sh build --
   - 前端任务：执行 `npm ci`、`npm run typecheck`、`npm run build`。
   - Rust 多平台矩阵（`ubuntu-22.04` / `windows-latest` / `macos-latest`）：执行 `cargo test --locked -p tack-core -p tack-platform -p tack-recorder` 与 `cargo check --locked --workspace`。
 - **跨平台发布 [`.github/workflows/release.yml`](.github/workflows/release.yml)**：在推送 `v*` 标签或手动触发 `workflow_dispatch` 时运行。
-  - 自动构建 Windows（`x86_64-pc-windows-msvc`）、macOS（Apple Silicon `aarch64-apple-darwin` & Intel `x86_64-apple-darwin`）与 Linux（`x86_64-unknown-linux-gnu`）安装包并上传至 GitHub Release 草稿。
+  - 自动构建 Windows（`x86_64-pc-windows-msvc`）、macOS（Apple Silicon `aarch64-apple-darwin` & Intel `x86_64-apple-darwin`）与 Linux（`x86_64-unknown-linux-gnu`）安装包并发布至 GitHub Release。
 
 ---
 

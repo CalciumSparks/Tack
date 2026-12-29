@@ -21,6 +21,38 @@ pub enum ArrowHeadStyle {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum LineCapShape {
+    #[default]
+    None,
+    ArrowFilled,
+    ArrowOpen,
+    ArrowTriangle,
+    Bar,
+    Dot,
+    Circle,
+    Diamond,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrowShaftStyle {
+    #[default]
+    Uniform,
+    TaperWideHead,
+    TaperWideTail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BadgeShape {
     #[default]
     Circle,
@@ -43,6 +75,10 @@ pub enum AnnotationKind {
         y1: f32,
         x2: f32,
         y2: f32,
+        #[serde(default)]
+        start_cap: LineCapShape,
+        #[serde(default)]
+        end_cap: LineCapShape,
     },
     Arrow {
         x1: f32,
@@ -53,6 +89,26 @@ pub enum AnnotationKind {
         cy: Option<f32>,
         double_headed: bool,
         head_style: ArrowHeadStyle,
+        #[serde(default)]
+        shaft_style: ArrowShaftStyle,
+        #[serde(default)]
+        start_cap: Option<LineCapShape>,
+        #[serde(default)]
+        end_cap: Option<LineCapShape>,
+    },
+    Curve {
+        x1: f32,
+        y1: f32,
+        cx1: f32,
+        cy1: f32,
+        cx2: f32,
+        cy2: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(default)]
+        start_cap: LineCapShape,
+        #[serde(default)]
+        end_cap: LineCapShape,
     },
     Rect {
         x: f32,
@@ -71,6 +127,16 @@ pub enum AnnotationKind {
         points: Vec<PointF>,
     },
     Highlighter {
+        points: Vec<PointF>,
+    },
+    Polyline {
+        points: Vec<PointF>,
+        #[serde(default)]
+        start_cap: LineCapShape,
+        #[serde(default)]
+        end_cap: LineCapShape,
+    },
+    Polygon {
         points: Vec<PointF>,
     },
     Text {
@@ -153,9 +219,23 @@ pub struct Annotation {
     #[serde(default = "default_font_size")]
     pub font_size: f32,
     #[serde(default)]
+    pub font_family: Option<String>,
+    #[serde(default)]
     pub font_bold: bool,
     #[serde(default)]
     pub font_italic: bool,
+    #[serde(default)]
+    pub font_underline: bool,
+    #[serde(default)]
+    pub font_strikethrough: bool,
+    #[serde(default)]
+    pub text_align: TextAlign,
+    #[serde(default)]
+    pub text_outline_color: Option<[u8; 4]>,
+    #[serde(default)]
+    pub text_outline_width: f32,
+    #[serde(default)]
+    pub rotation: f32,
     #[serde(default)]
     pub z_index: i32,
 }
