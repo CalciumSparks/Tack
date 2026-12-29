@@ -62,10 +62,28 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
         with:
           tagName: v__VERSION__
           releaseName: "Tack v__VERSION__"
-          releaseBody: "Cross-platform installers for Windows (MSI/NSIS), macOS (Apple Silicon & Intel DMG), and Linux (AppImage/DEB/RPM)."
-          releaseDraft: true
+          releaseBody: |
+            ## Tack v__VERSION__
+
+            Cross-platform FastStone Capture alternative built with **Rust Core + Tauri 2 + React 19**.
+
+            ### Highlights / 主要特性
+            - **Floating Capture Bar**: Frameless draggable panel, edge docking, system tray, dark/light themes, live **Auto / 简体中文 / English** i18n
+            - **Full Capture Modes**: Active Window, Window/Object (child control detection), Region (8× pixel loupe, 8-handle resize, nudge, quick actions), Freehand & Polygon, Full Screen, **Scrolling Window Stitcher**, Fixed Region, Repeat Last, OCR Region
+            - **Multi-Tab Image Editor**: 14 vector annotation tools, Crop, **Cut-Out Strip** (5 seam styles), Drop Shadow / Torn Edge / Fade / Reflection / Border / Caption / Watermark, Color Adjustments & Filters, Combine Images, Pure-Rust **Multi-Page PDF 1.4**, and 9 export formats with live size estimate
+            - **Pin to Screen**: Always-on-top sticky screenshots with zoom, opacity, border toggle, and click-through
+            - **Screen Recorder & Video Editor**: Built-in zero-dependency pure-Rust GIF recorder + optional FFmpeg support for MP4/WebM/MKV, trim/speed/watermark/frame extraction
+            - **6 Desktop Utilities**: Magnifier, Color Picker, Ruler & **0°–180° Protractor**, Crosshair, Focus Band/Spotlight, Screen Draw
+            - **Native OCR**: Windows WinRT `Windows.Media.Ocr` (with Tesseract fallback) & macOS/Linux Tesseract CLI
+
+            ### Downloads / 安装包
+            - **Windows**: `.msi` / `-setup.exe` (NSIS)
+            - **macOS**: `.dmg` (Apple Silicon `aarch64` & Intel `x86_64`)
+            - **Linux**: `.AppImage` / `.deb` / `.rpm`
+          releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }}
