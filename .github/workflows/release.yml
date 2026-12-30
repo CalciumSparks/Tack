@@ -72,6 +72,7 @@ jobs:
             Cross-platform FastStone Capture alternative built with **Rust Core + Tauri 2 + React 19**.
 
             ### Highlights / 主要特性
+            - **Portable Edition / 便携版**: Extract-and-run Windows & macOS `.zip` portable packages (plus Linux `.AppImage`); placing a `portable` file next to the binary stores settings, WebView2 data, and default captures inside `./data` and `./captures`
             - **Zero Console Popups on Windows**: Direct `.exe` PATH resolution & in-memory caching for FFmpeg/FFprobe discovery, plus `CREATE_NO_WINDOW` + `Stdio::null()` across FFmpeg and Tesseract OCR fallback
             - **17 Vector Annotation Tools & Full Transform Editing**: 8-handle anchor resizing, rotation handle (+ Shift 15° snap), opacity (10%–100%), drop shadow, hollow/filled toggle, solid/dashed/dotted strokes, live re-editing & 1:1 Rust rasterizer parity
             - **Rich Arrows, Line Caps & Cubic Bézier Curves**: Tapered shafts (tail-thin/head-wide & tail-wide/head-thin), double-headed arrows, 8 end-cap styles (`|—|`, `●—●`, `○—○`, `◆—◆`, filled/open/triangle/none), dedicated Cubic Curve tool (`U`) with dual control handles
@@ -81,10 +82,69 @@ jobs:
             - **Stability & HiDPI Fixes**: CJK rendering, light/dark theme & tray i18n sync, DWM fade-out capture settle delay, text blur guard, ruler double-click & HiDPI fixes, FFmpeg windowless execution
             - **Full Capture & Utility Suite**: Floating bar & tray, 9 capture modes (incl. Scrolling Stitcher), Pin to Screen, pure-Rust GIF + FFmpeg MP4/WebM/MKV recorder & video editor, 6 desktop tools (Magnifier, Color Picker, Ruler/Protractor, Crosshair, Focus, Screen Draw), Multi-Page PDF 1.4, and native OCR
 
-            ### Downloads / 安装包
-            - **Windows**: `.msi` / `-setup.exe` (NSIS)
-            - **macOS**: `.dmg` (Apple Silicon `aarch64` & Intel `x86_64`)
-            - **Linux**: `.AppImage` / `.deb` / `.rpm`
+            ### Downloads / 安装包与便携版
+            - **Windows**: `Tack-__VERSION__-x64-portable.zip` (Portable / 便携版，解压即用) / `.msi` / `-setup.exe` (NSIS)
+            - **macOS**: `.dmg` & `Tack-__VERSION__-{aarch64,x64}-macos-portable.zip` (`Tack.app`)
+            - **Linux**: `.AppImage` (Portable / 便携版) / `.deb` / `.rpm`
           releaseDraft: false
           prerelease: false
           args: --target ${{ matrix.target }}
+
+      - name: Package and upload Windows portable zip
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = (Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $candidates = @(
+            "target/${{ matrix.target }}/release",
+            "src-tauri/target/${{ matrix.target }}/release"
+          )
+          $relDir = $candidates | Where-Object { Test-Path (Join-Path $_ "tack.exe") } | Select-Object -First 1
+          if (-not $relDir) {
+            throw "Could not find built tack.exe in: $($candidates -join ', ')"
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "Tack-$ver-x64-portable"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item (Join-Path $relDir "tack.exe") $stage
+          $wvLoader = Join-Path $relDir "WebView2Loader.dll"
+          if (Test-Path $wvLoader) { Copy-Item $wvLoader $stage }
+          if (Test-Path "README.md") { Copy-Item "README.md" $stage }
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" $stage }
+          "Tack Portable Edition - delete this file to use system AppData." | Set-Content -Path (Join-Path $stage "portable") -Encoding UTF8
+          $zipPath = Join-Path $env:RUNNER_TEMP "Tack-$ver-x64-portable.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          gh release upload "v$ver" $zipPath --clobber
+
+      - name: Package and upload macOS portable zip
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            ARCH="aarch64"
+          else
+            ARCH="x64"
+          fi
+          APP_PATH=""
+          for cand in "target/${{ matrix.target }}/release/bundle/macos/Tack.app" "src-tauri/target/${{ matrix.target }}/release/bundle/macos/Tack.app"; do
+            if [ -d "$cand" ]; then
+              APP_PATH="$cand"
+              break
+            fi
+          done
+          if [ -z "$APP_PATH" ]; then
+            echo "Could not find built Tack.app" >&2
+            exit 1
+          fi
+          ZIP_PATH="${RUNNER_TEMP}/Tack-${VER}-${ARCH}-macos-portable.zip"
+          rm -f "$ZIP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$ZIP_PATH"
+          gh release upload "v${VER}" "$ZIP_PATH" --clobber

@@ -3,7 +3,7 @@ use crate::types::{ImageFormat, OutputTarget};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotkeyConfig {
@@ -133,12 +133,16 @@ fn default_language() -> String {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        let default_dir = directories::UserDirs::new()
-            .and_then(|d| {
-                d.picture_dir()
-                    .map(|p| p.join("Tack").to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| ".".to_string());
+        let default_dir = if let Some(pdir) = portable_dir() {
+            pdir.join("captures").to_string_lossy().into_owned()
+        } else {
+            directories::UserDirs::new()
+                .and_then(|d| {
+                    d.picture_dir()
+                        .map(|p| p.join("Tack").to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| ".".to_string())
+        };
 
         Self {
             language: default_language(),
@@ -185,7 +189,47 @@ impl Default for AppSettings {
     }
 }
 
+fn has_portable_marker(dir: &Path) -> bool {
+    dir.join("portable").exists()
+        || dir.join("portable.txt").exists()
+        || dir.join("data").join("settings.json").exists()
+}
+
+pub fn portable_dir_for_exe(exe_path: &Path) -> Option<PathBuf> {
+    let dir = exe_path.parent()?;
+    if has_portable_marker(dir) {
+        return Some(dir.to_path_buf());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Support marker placed next to Tack.app (e.g. <parent>/Tack.app/Contents/MacOS/<bin>)
+        if let Some(macos_dir) = dir.file_name().and_then(|n| n.to_str()) {
+            if macos_dir == "MacOS" {
+                if let Some(contents) = dir.parent() {
+                    if let Some(app_dir) = contents.parent() {
+                        if let Some(parent_dir) = app_dir.parent() {
+                            if has_portable_marker(parent_dir) {
+                                return Some(parent_dir.to_path_buf());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn portable_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| portable_dir_for_exe(&p))
+}
+
 pub fn settings_file_path() -> PathBuf {
+    if let Some(pdir) = portable_dir() {
+        return pdir.join("data").join("settings.json");
+    }
     if let Some(proj) = ProjectDirs::from("io", "tack", "Tack") {
         proj.config_dir().join("settings.json")
     } else {
@@ -251,5 +295,20 @@ mod tests {
         assert_eq!(legacy.hotkeys.magnifier, "Alt+Shift+M");
         assert_eq!(legacy.hotkeys.ruler, "Alt+Shift+U");
         assert_eq!(legacy.hotkeys.toggle_panel, "Alt+Shift+T");
+    }
+
+    #[test]
+    fn portable_mode_detects_marker_file() {
+        let base = std::env::temp_dir().join(format!("tack_portable_test_{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let fake_exe = base.join("tack.exe");
+
+        assert!(portable_dir_for_exe(&fake_exe).is_none());
+
+        fs::write(base.join("portable"), b"portable").unwrap();
+        assert_eq!(portable_dir_for_exe(&fake_exe), Some(base.clone()));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

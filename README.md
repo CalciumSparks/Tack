@@ -153,10 +153,11 @@ Tack/
 
 ## 运行与使用
 
-### 直接运行 Windows 预编译版本
+### 直接运行 Windows 预编译版本 / 便携版
 1. 确保系统中已安装 **Microsoft Edge WebView2 Runtime**（Windows 11 默认内置）。
-2. 保持 `dist-bin/tack.exe` 与同目录下的 `WebView2Loader.dll` 在同一文件夹内，双击运行 `tack.exe`。
-3. （可选）内置 GIF 录屏开箱即用；如需 MP4 / WebM / MKV 录屏与视频剪辑功能，将 `ffmpeg.exe`（与 `ffprobe.exe`）放到 `tack.exe` 同级目录或 `binaries/` 子目录、加入系统 `PATH`，或在 **设置 → 录屏与 OCR** 中指定路径。
+2. 从 GitHub Release 下载便携版 `Tack-<version>-x64-portable.zip`（解压即用），或直接保持 `dist-bin/tack.exe` 与同目录下的 `WebView2Loader.dll` 在同一文件夹内双击运行 `tack.exe`。
+3. **便携模式（Portable Mode）**：在可执行文件同目录（macOS 可放在 `Tack.app` 同级目录）放置 `portable` 或 `portable.txt` 文件后，配置文件、WebView2 用户数据与默认截图将自动保存到同目录的 `./data/` 与 `./captures/` 下，不会写入系统 `AppData`。Release 中提供的 Windows 便携版 `.zip` 已内置 `portable` 标记文件；Linux 可直接使用 `.AppImage`。
+4. （可选）内置 GIF 录屏开箱即用；如需 MP4 / WebM / MKV 录屏与视频剪辑功能，将 `ffmpeg.exe`（与 `ffprobe.exe`）放到 `tack.exe` 同级目录或 `binaries/` 子目录、加入系统 `PATH`，或在 **设置 → 录屏与 OCR** 中指定路径。
 
 ### 命令行自检参数
 ```powershell
@@ -208,7 +209,7 @@ wsl -d FedoraLinux-45 -e bash -c "bash <repo-path>/scripts/wsl-cargo.sh build --
   - 前端任务：执行 `npm ci`、`npm run typecheck`、`npm run build`。
   - Rust 多平台矩阵（`ubuntu-22.04` / `windows-latest` / `macos-latest`）：执行 `cargo test --locked -p tack-core -p tack-platform -p tack-recorder` 与 `cargo check --locked --workspace`。
 - **跨平台发布 [`.github/workflows/release.yml`](.github/workflows/release.yml)**：在推送 `v*` 标签或手动触发 `workflow_dispatch` 时运行。
-  - 自动构建 Windows（`x86_64-pc-windows-msvc`）、macOS（Apple Silicon `aarch64-apple-darwin` & Intel `x86_64-apple-darwin`）与 Linux（`x86_64-unknown-linux-gnu`）安装包并发布至 GitHub Release。
+  - 自动构建 Windows（便携版 `Tack-<version>-x64-portable.zip` / `.msi` / NSIS `-setup.exe`）、macOS（Apple Silicon `aarch64` & Intel `x86_64` `.dmg` 与便携版 `.zip`）与 Linux（便携版 `.AppImage` / `.deb` / `.rpm`）并发布至 GitHub Release。
 
 ---
 

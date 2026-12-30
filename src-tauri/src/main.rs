@@ -31,6 +31,8 @@ fn run_self_test() -> i32 {
     let report = serde_json::json!({
         "app": "Tack",
         "version": env!("CARGO_PKG_VERSION"),
+        "portable": tack_core::config::portable_dir().is_some(),
+        "settings_path": tack_core::config::settings_file_path(),
         "backend": backend.backend_name(),
         "monitors": monitors,
         "virtual_rect": vrect,
@@ -56,6 +58,14 @@ fn main() {
     }
     if args.iter().any(|a| a == "--self-test") {
         std::process::exit(run_self_test());
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(pdir) = tack_core::config::portable_dir() {
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            let wv_dir = pdir.join("data").join("webview2");
+            let _ = std::fs::create_dir_all(&wv_dir);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &wv_dir);
+        }
     }
     tack_lib::run();
 }
