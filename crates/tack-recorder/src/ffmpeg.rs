@@ -1,21 +1,36 @@
 use crate::config::{AudioSource, FfmpegStatus, VideoEditRequest, VideoFormat, VideoProbeInfo};
 use image::RgbaImage;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use tack_core::{TackError, TackResult};
 
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 fn command_no_window(exe: impl AsRef<std::ffi::OsStr>) -> Command {
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(exe);
+    cmd.stdin(Stdio::null());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+fn find_in_path(bin_name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(bin_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn probe_version(exe: &Path) -> Option<String> {
@@ -45,7 +60,33 @@ fn sibling_tool(exe_path: &Path, name: &str) -> Option<String> {
     }
 }
 
+fn ffmpeg_cache() -> &'static Mutex<HashMap<Option<String>, FfmpegStatus>> {
+    static CACHE: OnceLock<Mutex<HashMap<Option<String>, FfmpegStatus>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn discover_ffmpeg(custom_path: Option<&str>) -> FfmpegStatus {
+    let cache_key = custom_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Ok(guard) = ffmpeg_cache().lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            if cached.available {
+                return cached.clone();
+            }
+        }
+    }
+
+    let status = discover_ffmpeg_uncached(cache_key.as_deref());
+    if status.available {
+        if let Ok(mut guard) = ffmpeg_cache().lock() {
+            guard.insert(cache_key, status.clone());
+        }
+    }
+    status
+}
+
+fn discover_ffmpeg_uncached(custom_path: Option<&str>) -> FfmpegStatus {
     let bin_name = if cfg!(target_os = "windows") {
         "ffmpeg.exe"
     } else {
@@ -95,7 +136,21 @@ pub fn discover_ffmpeg(custom_path: Option<&str>) -> FfmpegStatus {
         }
     }
 
-    // 3. System PATH
+    // 3. System PATH (resolve exact binary directly to avoid cmd/bat wrapper resolution)
+    if let Some(exe_path) = find_in_path(bin_name) {
+        if let Some(ver) = probe_version(&exe_path) {
+            let ffprobe = sibling_tool(&exe_path, "ffprobe")
+                .or_else(|| find_in_path(probe_name).map(|p| p.to_string_lossy().into_owned()));
+            return FfmpegStatus {
+                available: true,
+                ffmpeg_path: Some(exe_path.to_string_lossy().into_owned()),
+                ffprobe_path: ffprobe,
+                version: Some(ver),
+                source: Some("path".into()),
+            };
+        }
+    }
+
     if let Some(ver) = probe_version(Path::new("ffmpeg")) {
         let ffprobe = if probe_version(Path::new(probe_name)).is_some() {
             Some(probe_name.to_string())

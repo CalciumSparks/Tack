@@ -38,13 +38,19 @@ pub fn run_tesseract_ocr(
     img: &image::RgbaImage,
     language: Option<&str>,
 ) -> tack_core::TackResult<tack_core::OcrResult> {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use tack_core::{OcrResult, TackError};
 
     let tmp_path = std::env::temp_dir().join(format!("tack_ocr_{}.png", std::process::id()));
     img.save(&tmp_path)?;
 
     let mut cmd = Command::new("tesseract");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.stdin(Stdio::null());
     cmd.arg(&tmp_path).arg("stdout");
     if let Some(lang) = language {
         if !lang.trim().is_empty() {

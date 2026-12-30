@@ -72,6 +72,7 @@ jobs:
             Cross-platform FastStone Capture alternative built with **Rust Core + Tauri 2 + React 19**.
 
             ### Highlights / 主要特性
+            - **Zero Console Popups on Windows**: Direct `.exe` PATH resolution & in-memory caching for FFmpeg/FFprobe discovery, plus `CREATE_NO_WINDOW` + `Stdio::null()` across FFmpeg and Tesseract OCR fallback
             - **17 Vector Annotation Tools & Full Transform Editing**: 8-handle anchor resizing, rotation handle (+ Shift 15° snap), opacity (10%–100%), drop shadow, hollow/filled toggle, solid/dashed/dotted strokes, live re-editing & 1:1 Rust rasterizer parity
             - **Rich Arrows, Line Caps & Cubic Bézier Curves**: Tapered shafts (tail-thin/head-wide & tail-wide/head-thin), double-headed arrows, 8 end-cap styles (`|—|`, `●—●`, `○—○`, `◆—◆`, filled/open/triangle/none), dedicated Cubic Curve tool (`U`) with dual control handles
             - **Polyline & Polygon / Star Tools**: Multi-vertex Polyline (`Y`) & Polygon (`D`) with snap-to-close, drag-to-draw presets (Triangle, Diamond, Pentagon, Hexagon, 3–12 sides, 5-point Star), and draggable per-vertex handles
